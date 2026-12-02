@@ -35,9 +35,15 @@ test('system info shows the serving node, both connection legs, release reasons 
       await import('../components/responses-websocket-panel')
 
     const i18n = createInstance()
-    await i18n
-      .use(initReactI18next)
-      .init({ lng: 'en', resources: { en: { translation: {} } } })
+    await i18n.use(initReactI18next).init({
+      lng: 'en',
+      interpolation: { escapeValue: false },
+      resources: {
+        en: { translation: {} },
+        zhCN: { translation: {} },
+        zhTW: { translation: {} },
+      },
+    })
     const box = document.createElement('div')
     document.body.append(box)
     const root = createRoot(box)
@@ -61,7 +67,7 @@ test('system info shows the serving node, both connection legs, release reasons 
         closing: 0,
         upstream_handshakes: 1,
         upstream_connections: 2,
-        opened: 9,
+        opened: 12345,
         released: 5,
         dial_attempts: 7,
         dial_errors: 0,
@@ -109,6 +115,21 @@ test('system info shows the serving node, both connection legs, release reasons 
       assert.equal(count('Released connections'), '5')
       assert.equal(count('Client disconnected'), '5')
       assert.equal(count('User limit'), '2')
+      for (const [language, locale] of [
+        ['en', 'en'],
+        ['zhCN', 'zh-CN'],
+        ['zhTW', 'zh-TW'],
+      ]) {
+        await act(async () => {
+          await i18n.changeLanguage(language)
+        })
+        const startedAt = new Date(snapshot.started_at * 1000)
+        assert.ok(box.textContent?.includes(startedAt.toLocaleString(locale)))
+        assert.equal(
+          count('Admitted connections'),
+          (12345).toLocaleString(locale)
+        )
+      }
       const refresh = box.querySelector('button')
       assert.ok(refresh)
       fail = true

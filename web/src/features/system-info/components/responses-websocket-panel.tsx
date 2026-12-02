@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { toIntlLocale } from '@/i18n/languages'
 
 import { getResponsesWebSocketSnapshot } from '../api'
 
@@ -62,6 +63,7 @@ const reasons: Record<string, string> = {
 
 export function ResponsesWebSocketPanel() {
   const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.language)
   const query = useQuery({
     queryKey: ['system-info', 'responses-websocket'],
     queryFn: getResponsesWebSocketSnapshot,
@@ -102,9 +104,7 @@ export function ResponsesWebSocketPanel() {
           <p className='text-muted-foreground text-xs'>
             {t('Instance {{node}} · since {{time}}', {
               node: data.node,
-              time: new Date(data.started_at * 1000).toLocaleString(
-                i18n.language
-              ),
+              time: new Date(data.started_at * 1000).toLocaleString(locale),
             })}
             {counts.draining && (
               <strong className='text-amber-600'>
@@ -118,11 +118,11 @@ export function ResponsesWebSocketPanel() {
               <div key={key}>
                 <dt className='text-muted-foreground text-xs'>{t(label)}</dt>
                 <dd className='font-medium tabular-nums'>
-                  {counts[key].toLocaleString(i18n.language)}
+                  {counts[key].toLocaleString(locale)}
                   {!!limits[key] && (
                     <span className='text-muted-foreground'>
                       {' '}
-                      / {limits[key]?.toLocaleString(i18n.language)}
+                      / {limits[key]?.toLocaleString(locale)}
                     </span>
                   )}
                 </dd>
@@ -138,7 +138,7 @@ export function ResponsesWebSocketPanel() {
                 <div key={key}>
                   <dt className='text-muted-foreground text-xs'>{t(label)}</dt>
                   <dd className='tabular-nums'>
-                    {counts[key].toLocaleString(i18n.language)}
+                    {counts[key].toLocaleString(locale)}
                   </dd>
                 </div>
               ))}
@@ -161,7 +161,7 @@ export function ResponsesWebSocketPanel() {
                         <div className='flex gap-2' key={key}>
                           <dt>{t(reasons[key] ?? key)}</dt>
                           <dd className='tabular-nums'>
-                            {value.toLocaleString(i18n.language)}
+                            {value.toLocaleString(locale)}
                           </dd>
                         </div>
                       ))}
