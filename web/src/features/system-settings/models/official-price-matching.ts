@@ -30,10 +30,15 @@ export type OfficialPrice = {
   source_url?: string
   verified_at?: string
   manual_only?: boolean
+  manual_reason?:
+    | 'audio_input_price_differs'
+    | 'audio_input_tiers_unsupported'
+    | 'invalid_audio_input_price'
   expression?: string
   cost: {
     input: number
     output: number
+    input_audio?: number
     cache_read?: number
     cache_write?: number
   }
@@ -63,6 +68,7 @@ export type OfficialPriceRow = {
   blocked: boolean
   configured: boolean
   currentExpression?: string
+  configuredOptionalPrices: string[]
   current: Partial<OfficialPrice['cost']>
 }
 
@@ -82,6 +88,17 @@ export function parsePricingOptions(
 
 export function officialPriceID(price: OfficialPrice): string {
   return `${price.provider}/${price.model}`
+}
+
+export function canSyncOfficialPrice(price?: OfficialPrice): boolean {
+  if (!price || price.manual_only || price.manual_reason) return false
+  const audio = price.cost.input_audio
+  // Audio at the base rate must use the catalog's expression. The flat-price
+  // importer deliberately preserves a model's previous absolute audio price.
+  return (
+    audio === undefined ||
+    (audio === price.cost.input && Boolean(price.expression))
+  )
 }
 
 function modelNameWithoutPrefix(name: string): string {
@@ -104,16 +121,19 @@ export function buildOfficialPriceRows(
   return [...new Set(names)].sort().map((name) => {
     const matches = index.get(modelNameWithoutPrefix(name)) ?? []
     const signatures = new Set(
-      matches.map(({ cost, manual_only, expression, currency }) =>
-        JSON.stringify([
-          cost.input,
-          cost.output,
-          cost.cache_read,
-          cost.cache_write,
-          Boolean(manual_only),
-          expression ?? '',
-          currency ?? 'USD',
-        ])
+      matches.map(
+        ({ cost, manual_only, manual_reason, expression, currency }) =>
+          JSON.stringify([
+            cost.input,
+            cost.output,
+            cost.cache_read,
+            cost.cache_write,
+            cost.input_audio,
+            Boolean(manual_only),
+            manual_reason,
+            expression ?? '',
+            currency ?? 'USD',
+          ])
       )
     )
     const candidate = signatures.size === 1 ? matches[0] : undefined
@@ -123,6 +143,17 @@ export function buildOfficialPriceRows(
         String(maps['billing_setting.billing_mode'][name])
       )
     const configured = pricingKeys.some((key) => Object.hasOwn(maps[key], name))
+    const configuredOptionalPrices = (
+      [
+        ['AudioRatio', 'Audio input price'],
+        ['AudioCompletionRatio', 'Audio output price'],
+        ['ImageRatio', 'Image input price'],
+        ['CacheRatio', 'Cache read price'],
+        ['CreateCacheRatio', 'Cache write price'],
+      ] as const
+    )
+      .filter(([key]) => Object.hasOwn(maps[key], name))
+      .map(([, label]) => label)
     const current: Partial<OfficialPrice['cost']> = {}
     const ratio = maps.ModelRatio[name]
     if (typeof ratio === 'number') {
@@ -131,6 +162,7 @@ export function buildOfficialPriceRows(
         ['output', 'CompletionRatio'],
         ['cache_read', 'CacheRatio'],
         ['cache_write', 'CreateCacheRatio'],
+        ['input_audio', 'AudioRatio'],
       ] as const) {
         const value = maps[key][name]
         if (typeof value === 'number') current[field] = value * current.input
@@ -141,15 +173,12 @@ export function buildOfficialPriceRows(
       candidate,
       blocked,
       configured,
+      configuredOptionalPrices,
       currentExpression: String(
         maps['billing_setting.billing_expr'][name] ?? ''
       ),
       current,
-      autoSelect:
-        Boolean(candidate) &&
-        !candidate?.manual_only &&
-        !configured &&
-        !blocked,
+      autoSelect: canSyncOfficialPrice(candidate) && !configured && !blocked,
     }
   })
 }
@@ -162,7 +191,7 @@ export function importOfficialPrices(
   const changed = new Set<PricingKey>()
   for (const { name, price } of selections) {
     const { cost } = price
-    if (price.manual_only) {
+    if (!canSyncOfficialPrice(price)) {
       throw new Error('Use the model editor for tiered or other special prices')
     }
     if (

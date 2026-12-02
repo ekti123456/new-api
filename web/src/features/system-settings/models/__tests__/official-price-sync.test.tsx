@@ -595,3 +595,98 @@ test('CNY preview displays currency, attribution and partial-source failure with
     api.defaults.adapter = originalAdapter
   }
 })
+
+test('Google audio price previews identify replaced local prices and explain blocked sources', async () => {
+  const models = ['equal', 'different', 'tier', 'invalid', 'mixed']
+  const catalog = models.map((model, index) => ({
+    provider: 'google',
+    model,
+    cost: {
+      input: 1,
+      output: 6,
+      input_audio: [1, 2, 1, undefined, 1][index],
+    },
+    expression: index === 0 ? 'tier("base", p * 1 + c * 6)' : undefined,
+    manual_only: index !== 0,
+    manual_reason: [
+      undefined,
+      'audio_input_price_differs',
+      'audio_input_tiers_unsupported',
+      'invalid_audio_input_price',
+      undefined,
+    ][index],
+  }))
+  api.defaults.adapter = async (config) => {
+    const data =
+      config.url === '/api/ratio_sync/official-prices'
+        ? { success: true, data: catalog }
+        : {
+            success: true,
+            data: pricingKeys.map((key) => ({
+              key,
+              value: [
+                'AudioRatio',
+                'AudioCompletionRatio',
+                'ImageRatio',
+                'CacheRatio',
+                'CreateCacheRatio',
+              ].includes(key)
+                ? '{"equal":2}'
+                : '{}',
+            })),
+          }
+    return { config, data, status: 200, statusText: 'OK', headers: {} }
+  }
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+      mutations: { retry: false, gcTime: 0 },
+    },
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <I18nextProvider i18n={i18n}>
+            <OfficialPriceSync modelNames={models} />
+          </I18nextProvider>
+        </QueryClientProvider>
+      )
+    )
+    const row = (model: string) => {
+      const checkbox = container.querySelector<HTMLInputElement>(
+        `input[aria-label="Sync ${model}"]`
+      )
+      assert.ok(checkbox)
+      return { checkbox, text: checkbox.closest('tr')?.textContent ?? '' }
+    }
+    assert.ok(row('equal').checkbox.checked)
+    assert.match(row('equal').text, /Audio input price.*USD 1/)
+    assert.match(row('equal').text, /same as text input/)
+    for (const label of [
+      'Audio input price',
+      'Audio output price',
+      'Image input price',
+      'Cache read price',
+      'Cache write price',
+    ]) {
+      assert.ok(
+        row('equal').text.split('This expression replaces')[1]?.includes(label)
+      )
+    }
+    assert.match(row('different').text, /Audio input price.*USD 2/)
+    assert.match(row('different').text, /different audio input rate/)
+    assert.match(row('tier').text, /audio input rate for each context tier/)
+    assert.match(row('invalid').text, /invalid audio input price/)
+    assert.match(row('mixed').text, /unsupported special prices/)
+    for (const model of models.slice(1)) assert.ok(row(model).checkbox.disabled)
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+    container.remove()
+    api.defaults.adapter = originalAdapter
+  }
+})

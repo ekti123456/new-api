@@ -34,6 +34,7 @@ import {
 } from './official-price-api'
 import {
   buildOfficialPriceRows,
+  canSyncOfficialPrice,
   officialPriceID,
   parsePricingOptions,
   type OfficialPrice,
@@ -113,9 +114,7 @@ export function OfficialPriceSync(props: OfficialPriceSyncProps) {
           rows.map((row) => [
             row.name,
             props.modelNames !== undefined
-              ? Boolean(row.candidate) &&
-                !row.blocked &&
-                !row.candidate?.manual_only
+              ? !row.blocked && canSyncOfficialPrice(row.candidate)
               : row.autoSelect,
           ])
         )
@@ -149,13 +148,16 @@ export function OfficialPriceSync(props: OfficialPriceSyncProps) {
     () =>
       preview?.prices.map((price) => ({
         value: officialPriceID(price),
-        label: `${price.provider} / ${price.model} · ${price.currency ?? 'USD'} · ${price.source ?? 'models.dev'}${price.manual_only ? ` (${t('Use the model editor')})` : ''}`,
+        label: `${price.provider} / ${price.model} · ${price.currency ?? 'USD'} · ${price.source ?? 'models.dev'}${canSyncOfficialPrice(price) ? '' : ` (${t('Use the model editor')})`}`,
       })) ?? [],
     [preview, t]
   )
   const selections = rows.flatMap((row) => {
     const price = pricesByID.get(choices[row.name])
-    return selected[row.name] && !row.blocked && price && !price.manual_only
+    return selected[row.name] &&
+      !row.blocked &&
+      price &&
+      canSyncOfficialPrice(price)
       ? [{ name: row.name, price }]
       : []
   })
@@ -197,6 +199,27 @@ export function OfficialPriceSync(props: OfficialPriceSyncProps) {
     [cost.input, cost.output, cost.cache_read, cost.cache_write]
       .map((value) => (value === undefined ? '—' : formatPricingNumber(value)))
       .join(' / ')
+
+  const manualPriceMessage = (reason: OfficialPrice['manual_reason']) => {
+    switch (reason) {
+      case 'audio_input_price_differs':
+        return t(
+          'This source charges a different audio input rate. Use the model editor.'
+        )
+      case 'audio_input_tiers_unsupported':
+        return t(
+          'Automatic sync cannot apply the audio input rate for each context tier. Use the model editor.'
+        )
+      case 'invalid_audio_input_price':
+        return t(
+          'This source has an invalid audio input price. Use the model editor.'
+        )
+      default:
+        return t(
+          'This source includes unsupported special prices. Use the model editor; the base price alone cannot be synced.'
+        )
+    }
+  }
 
   return (
     <div className='space-y-4'>
@@ -326,6 +349,7 @@ export function OfficialPriceSync(props: OfficialPriceSyncProps) {
               <tbody>
                 {visible.map((row, index) => {
                   const choice = pricesByID.get(choices[row.name])
+                  const canSync = canSyncOfficialPrice(choice)
                   const inputID = `official-source-${page}-${index}`
                   let status = t('Unset price')
                   if (row.configured) {
@@ -339,12 +363,7 @@ export function OfficialPriceSync(props: OfficialPriceSyncProps) {
                           type='checkbox'
                           aria-label={t('Sync {{model}}', { model: row.name })}
                           checked={Boolean(selected[row.name])}
-                          disabled={
-                            row.blocked ||
-                            !choice ||
-                            choice.manual_only ||
-                            save.isPending
-                          }
+                          disabled={row.blocked || !canSync || save.isPending}
                           onChange={(event) =>
                             setSelected((previous) => ({
                               ...previous,
@@ -380,8 +399,7 @@ export function OfficialPriceSync(props: OfficialPriceSyncProps) {
                               ...previous,
                               [row.name]:
                                 props.modelNames !== undefined &&
-                                Boolean(pricesByID.get(value)) &&
-                                !pricesByID.get(value)?.manual_only,
+                                canSyncOfficialPrice(pricesByID.get(value)),
                             }))
                           }}
                         />
@@ -409,11 +427,9 @@ export function OfficialPriceSync(props: OfficialPriceSyncProps) {
                             )}
                           </p>
                         )}
-                        {choice?.manual_only && (
+                        {choice && !canSync && (
                           <p className='text-muted-foreground mt-1 text-xs'>
-                            {t(
-                              'This source includes unsupported special prices. Use the model editor; the base price alone cannot be synced.'
-                            )}
+                            {manualPriceMessage(choice.manual_reason)}
                           </p>
                         )}
                       </td>
@@ -426,13 +442,31 @@ export function OfficialPriceSync(props: OfficialPriceSyncProps) {
                             </pre>
                           </details>
                         ) : (
-                          costText(row.current)
+                          <>
+                            {costText(row.current)}
+                            {row.current.input_audio !== undefined && (
+                              <p className='text-muted-foreground mt-1 text-xs'>
+                                {t('Audio input price')} ·{' '}
+                                {formatPricingNumber(row.current.input_audio)}
+                              </p>
+                            )}
+                          </>
                         )}
                       </td>
                       <td className='p-3 whitespace-nowrap'>
                         {choice
                           ? `${choice.currency ?? 'USD'} ${costText(choice.cost)}`
                           : '—'}
+                        {choice?.cost.input_audio !== undefined && (
+                          <p className='text-muted-foreground mt-1 text-xs'>
+                            {t('Audio input price')} ·{' '}
+                            {choice.currency ?? 'USD'}{' '}
+                            {formatPricingNumber(choice.cost.input_audio)}
+                            {choice.cost.input_audio === choice.cost.input && (
+                              <> {t('(same as text input at the base rate)')}</>
+                            )}
+                          </p>
+                        )}
                         {choice?.expression?.includes('cn_off_peak()') && (
                           <p className='text-muted-foreground mt-1 max-w-64 text-xs whitespace-normal'>
                             {t(
@@ -450,6 +484,21 @@ export function OfficialPriceSync(props: OfficialPriceSyncProps) {
                             </pre>
                           </details>
                         )}
+                        {choice?.expression &&
+                          canSync &&
+                          !row.blocked &&
+                          row.configuredOptionalPrices.length > 0 && (
+                            <p className='text-muted-foreground mt-1 max-w-72 text-xs whitespace-normal'>
+                              {t(
+                                'This expression replaces these local prices: {{prices}}.',
+                                {
+                                  prices: row.configuredOptionalPrices
+                                    .map((label) => t(label))
+                                    .join(' · '),
+                                }
+                              )}
+                            </p>
+                          )}
                       </td>
                     </tr>
                   )

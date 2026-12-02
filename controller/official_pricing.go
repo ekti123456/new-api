@@ -28,15 +28,16 @@ var officialModelPrefixes = map[string][]string{
 }
 
 type officialModelPrice struct {
-	Provider   string             `json:"provider"`
-	Model      string             `json:"model"`
-	Cost       map[string]float64 `json:"cost"`
-	ManualOnly bool               `json:"manual_only,omitempty"`
-	Expression string             `json:"expression,omitempty"`
-	Currency   string             `json:"currency,omitempty"`
-	Source     string             `json:"source,omitempty"`
-	SourceURL  string             `json:"source_url,omitempty"`
-	VerifiedAt string             `json:"verified_at,omitempty"`
+	Provider     string             `json:"provider"`
+	Model        string             `json:"model"`
+	Cost         map[string]float64 `json:"cost"`
+	ManualOnly   bool               `json:"manual_only,omitempty"`
+	ManualReason string             `json:"manual_reason,omitempty"`
+	Expression   string             `json:"expression,omitempty"`
+	Currency     string             `json:"currency,omitempty"`
+	Source       string             `json:"source,omitempty"`
+	SourceURL    string             `json:"source_url,omitempty"`
+	VerifiedAt   string             `json:"verified_at,omitempty"`
 }
 
 func parseOfficialModelPrices(reader io.Reader) ([]officialModelPrice, error) {
@@ -65,6 +66,7 @@ func parseOfficialModelPrices(reader io.Reader) ([]officialModelPrice, error) {
 			cost := make(map[string]float64)
 			valid := true
 			manualOnly := false
+			manualReason := ""
 			for key, raw := range data.Cost {
 				switch key {
 				case "input", "output", "cache_read", "cache_write":
@@ -74,6 +76,24 @@ func parseOfficialModelPrices(reader io.Reader) ([]officialModelPrice, error) {
 						continue
 					}
 					cost[key] = value
+				case "input_audio":
+					if provider != "google" {
+						manualOnly = true
+						continue
+					}
+					value, ok := raw.(float64)
+					if !ok || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+						manualReason = "invalid_audio_input_price"
+						continue
+					}
+					cost[key] = value
+					_, tiers := data.Cost["tiers"]
+					_, legacyTier := data.Cost["context_over_200k"]
+					if tiers || legacyTier {
+						manualReason = "audio_input_tiers_unsupported"
+					} else if value != data.Cost["input"] {
+						manualReason = "audio_input_price_differs"
+					}
 				case "reasoning":
 					// Reasoning tokens are billed at the output rate by this editor.
 					value, ok := raw.(float64)
@@ -93,11 +113,19 @@ func parseOfficialModelPrices(reader io.Reader) ([]officialModelPrice, error) {
 			if !valid || cost["input"] <= 0 || !outputPresent {
 				continue
 			}
-			expression, err := officialPricingExpression(data.Cost, cost)
-			if err != nil {
-				manualOnly = true
+			price := officialModelPrice{Provider: provider, Model: model, Cost: cost, ManualOnly: manualOnly, Currency: "USD", Source: "models.dev"}
+			_, hasAudio := data.Cost["input_audio"]
+			if provider == "google" && hasAudio && (manualOnly || manualReason != "") {
+				price.ManualOnly = true
+				if !manualOnly {
+					price.ManualReason = manualReason
+				}
+			} else {
+				expression, err := officialPricingExpression(data.Cost, cost)
+				price.Expression = expression
+				price.ManualOnly = price.ManualOnly || err != nil
 			}
-			prices = append(prices, officialModelPrice{Provider: provider, Model: model, Cost: cost, ManualOnly: manualOnly, Expression: expression, Currency: "USD", Source: "models.dev"})
+			prices = append(prices, price)
 		}
 	}
 	sort.Slice(prices, func(i, j int) bool {

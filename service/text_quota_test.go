@@ -283,6 +283,63 @@ func TestCalculateTextQuotaSummaryUsesOpenAIBillingUsageBeforeTopLevelUsage(t *t
 	require.Equal(t, 98, summary.Quota)
 }
 
+func TestGeminiEqualAudioPriceSettlesWallet(t *testing.T) {
+	const expression = `tier("base", p * 0.75 + c * 3.75 + cr * 0.075)`
+	const initialQuota = 1_000_000
+	// 90K uncached input + 10K cached input + 10K output cost $0.10575.
+	const expectedQuota = 52_875
+	gemini := dto.GeminiUsageMetadata{
+		PromptTokenCount: 100_000, CachedContentTokenCount: 10_000,
+		CandidatesTokenCount: 8_000, ThoughtsTokenCount: 2_000,
+	}
+	chat := dto.Usage{
+		PromptTokens: 100_000, CompletionTokens: 10_000,
+		PromptTokensDetails:    dto.InputTokenDetails{CachedTokens: 10_000},
+		CompletionTokenDetails: dto.OutputTokenDetails{ReasoningTokens: 2_000},
+	}
+	geminiAudio := gemini
+	geminiAudio.PromptTokensDetails = []dto.GeminiPromptTokensDetails{{Modality: "AUDIO", TokenCount: 100_000}}
+	chatAudio := chat
+	chatAudio.PromptTokensDetails.AudioTokens = 100_000
+
+	for _, tc := range []struct {
+		name   string
+		format types.RelayFormat
+		usage  *dto.BillingUsage
+	}{
+		{"Gemini cached audio", types.RelayFormatGemini, dto.NewGeminiChatBillingUsage(&geminiAudio)},
+		{"Gemini without modality details", types.RelayFormatGemini, dto.NewGeminiChatBillingUsage(&gemini)},
+		{"OpenAI chat cached audio", types.RelayFormatOpenAI, dto.NewOpenAIChatBillingUsage(&chatAudio)},
+		{"OpenAI chat without modality details", types.RelayFormatOpenAI, dto.NewOpenAIChatBillingUsage(&chat)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const userID, channelID = 1, 1
+			seedUser(t, userID, initialQuota)
+			seedChannel(t, channelID)
+
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/", nil)
+			info := makeRelayInfo(expression, 1, 100_000, 0)
+			info.OriginModelName = "gemini-3.8-flash"
+			info.RelayFormat = tc.format
+			info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: channelID}
+			info.UserId = userID
+			info.UserSetting.BillingPreference = "wallet_only"
+			info.IsPlayground = true
+			info.ForcePreConsume = true
+			info.StartTime = time.Now()
+			require.Nil(t, PreConsumeBilling(ctx, info.FinalPreConsumedQuota, info))
+
+			PostTextConsumeQuota(ctx, info, &dto.Usage{BillingUsage: tc.usage}, nil)
+			assert.Equal(t, initialQuota-expectedQuota, getUserQuota(t, userID))
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			assert.Equal(t, expectedQuota, log.Quota)
+		})
+	}
+}
+
 func TestUsageBillingPathForLog(t *testing.T) {
 	require.Equal(t, usageBillingPathAnthropic, usageBillingPathForLog(true, &dto.Usage{
 		BillingUsage: dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 1}),

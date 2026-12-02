@@ -56,7 +56,10 @@ func officialPricingExpression(raw map[string]any, base map[string]float64) (str
 		}
 		tiers = append(tiers, officialContextTier{200000, cost})
 	}
-	if len(tiers) == 0 {
+	// Equal-priced Google audio belongs in p. A base expression keeps cache
+	// reads separate without activating the chat handler's audio-ratio path.
+	_, equalPriceAudio := base["input_audio"]
+	if len(tiers) == 0 && !equalPriceAudio {
 		return "", nil
 	}
 	sort.Slice(tiers, func(i, j int) bool { return tiers[i].Threshold > tiers[j].Threshold })

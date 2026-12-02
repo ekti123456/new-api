@@ -185,3 +185,70 @@ test('equal numeric prices in different currencies must not be automatically mer
     undefined
   )
 })
+
+test('sources with different audio input prices require manual source selection', () => {
+  const sources = [0, 1].map((audio, index) => ({
+    ...price,
+    provider: `region-${index}`,
+    cost: { ...price.cost, input_audio: audio },
+    manual_only: true,
+  }))
+  assert.equal(
+    buildOfficialPriceRows([price.model], sources, options)[0].candidate,
+    undefined
+  )
+})
+
+test('equal audio input imports replace local ratios and keep standalone request rules', () => {
+  const expression = 'tier("base", p * 1 + c * 6 + cr * 0.1)'
+  const rule = 'param("service_tier") == "priority" ? 3 : 1'
+  const existing = {
+    ...options,
+    AudioRatio: '{"gemini":2,"other":4}',
+    AudioCompletionRatio: '{"gemini":3}',
+    ImageRatio: '{"gemini":1.5}',
+    CreateCacheRatio: '{"gemini":1.25}',
+    'billing_setting.billing_expr': JSON.stringify({
+      gemini: `(tier("base", p * 2 + c * 4)) * (${rule})`,
+    }),
+    'billing_setting.billing_mode': '{"gemini":"tiered_expr"}',
+  }
+  const result = importOfficialPrices(existing, [
+    {
+      name: 'gemini',
+      price: {
+        provider: 'google',
+        model: 'gemini',
+        cost: { input: 1, output: 6, cache_read: 0.1, input_audio: 1 },
+        expression,
+      },
+    },
+  ])
+  const saved = JSON.parse(result['billing_setting.billing_expr']).gemini
+  assert.ok(saved.includes(expression))
+  assert.ok(saved.includes(rule))
+  assert.deepEqual(JSON.parse(result.AudioRatio), { other: 4 })
+  assert.deepEqual(JSON.parse(result.AudioCompletionRatio), {})
+  assert.deepEqual(JSON.parse(result.ImageRatio), {})
+  assert.deepEqual(JSON.parse(result.CreateCacheRatio), {})
+})
+
+test('audio sources cannot be saved as flat prices or with a different audio rate', () => {
+  for (const [audio, expression] of [
+    [10, undefined],
+    [11, 'tier("base", p * 10 + c * 20)'],
+  ] as const) {
+    const source = {
+      ...price,
+      cost: { ...price.cost, input_audio: audio },
+      expression,
+    }
+    assert.equal(
+      buildOfficialPriceRows([price.model], [source], options)[0].autoSelect,
+      false
+    )
+    assert.throws(() =>
+      importOfficialPrices(options, [{ name: price.model, price: source }])
+    )
+  }
+})
