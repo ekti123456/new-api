@@ -230,3 +230,39 @@ func TestOaiResponsesStreamPreservesSessionModelGuidance(t *testing.T) {
 	assert.Contains(t, w.Body.String(), `"code":"session_model_unavailable"`)
 	assert.NotContains(t, w.Body.String(), "上游请求失败")
 }
+
+func TestNativeResponsesDeliversFailureAfterThinking(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const thinking = "data: " + `{"type":"response.reasoning_summary_text.delta","delta":"summary"}` + "\n\n"
+	for _, tc := range []struct{ name, tail, event, code string }{
+		{"bare error", `{"type":"error","code":"rate_limit","message":"try again"}`, "error", "rate_limit"},
+		{"nested failed", `{"type":"response.failed","response":{"status":"failed","error":{"code":"denied","message":"denied"}}}`, "response.failed", "denied"},
+		{"missing terminal", "", "response.failed", "upstream_stream_break"},
+		{"only sentinel", "[DONE]", "response.failed", "upstream_stream_break"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := thinking
+			if tc.tail != "" {
+				body += "data: " + tc.tail + "\n\n"
+			}
+			c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+			usage, err := OaiResponsesStreamHandler(c, info, resp)
+			require.Nil(t, err)
+			require.NotNil(t, usage)
+			assert.True(t, info.StreamStatus.HasErrors())
+			got := recorder.Body.String()
+			assert.Equal(t, 1, strings.Count(got, "event: "+tc.event+"\n"))
+			requireOrderedSubstrings(t, got, `"delta":"summary"`, "event: "+tc.event+"\n", `"code":"`+tc.code+`"`)
+			assert.NotContains(t, got, "event: response.completed")
+		})
+	}
+	t.Run("no events remain retryable", func(t *testing.T) {
+		c, _, resp, info := newResponsesChatTestContext(t, "", true)
+		_, err := OaiResponsesStreamHandler(c, info, resp)
+		require.NotNil(t, err)
+		assert.Equal(t, http.StatusBadGateway, err.StatusCode)
+		assert.False(t, c.Writer.Written())
+	})
+}

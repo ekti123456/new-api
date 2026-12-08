@@ -102,6 +102,30 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 	return FlushWriter(c)
 }
 
+// WriteCommittedStreamError closes the application-level stream with an error
+// in the client's format. The HTTP status is already on the wire.
+func WriteCommittedStreamError(c *gin.Context, format types.RelayFormat, failure *types.NewAPIError) error {
+	if requestContextDone(c) {
+		return nil
+	}
+	err := failure.ToOpenAIError()
+	switch format {
+	case types.RelayFormatOpenAIResponses:
+		event := dto.ResponsesStreamResponse{Type: "response.failed"}
+		payload, marshalErr := common.Marshal(gin.H{"type": event.Type, "response": gin.H{"status": "failed", "error": err}})
+		if marshalErr != nil {
+			return marshalErr
+		}
+		return ResponseChunkData(c, event, string(payload))
+	case types.RelayFormatClaude:
+		return ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: failure.ToClaudeError()})
+	case types.RelayFormatGemini:
+		return ObjectData(c, gin.H{"error": gin.H{"code": failure.StatusCode, "message": err.Message}})
+	default:
+		return ObjectData(c, gin.H{"error": err})
+	}
+}
+
 func StringData(c *gin.Context, str string) error {
 	if c == nil || c.Writer == nil {
 		return errors.New("context or writer is nil")

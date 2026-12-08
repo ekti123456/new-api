@@ -202,7 +202,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
-	streamErr := (*types.NewAPIError)(nil)
+	var streamErr *types.NewAPIError
+	terminal := false
 
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo == nil {
 		info.ClaudeConvertInfo = &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone}
@@ -280,17 +281,13 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
-		if streamResp.Type == "response.error" || streamResp.Type == "response.failed" {
-			if streamResp.Response != nil {
-				if oaiErr := streamResp.Response.GetOpenAIError(); oaiErr != nil && oaiErr.Type != "" {
-					streamErr = types.WithOpenAIError(*oaiErr, http.StatusInternalServerError)
-					sr.Stop(streamErr)
-					return
-				}
-			}
-			streamErr = types.NewOpenAIError(fmt.Errorf("responses stream error: %s", streamResp.Type), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+		switch streamResp.Type {
+		case "error", "response.error", "response.failed", "response.cancelled", "response.canceled":
+			streamErr = responsesStreamFailure(&streamResp, data)
 			sr.Stop(streamErr)
 			return
+		case "response.completed", "response.done", "response.incomplete":
+			terminal = true
 		}
 
 		results, err := relayconvert.ConvertStreamResponseChunk(c, info, state, &streamResp)
@@ -305,6 +302,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				return
 			}
 		}
+		if terminal {
+			sr.Done()
+		}
 	})
 
 	if streamErr != nil {
@@ -312,11 +312,28 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 
 	usage := state.Usage()
+	if !terminal {
+		failure := interruptedResponsesStream()
+		info.StreamStatus.RecordError(failure.Error())
+		// A heartbeat or an assistant-role preamble alone has no billable
+		// output. Let the controller handle those failures and their refund.
+		if !c.Writer.Written() || c.Request.Context().Err() != nil ||
+			((usage == nil || usage.TotalTokens == 0) && state.UsageText() == "") {
+			return nil, failure
+		}
+		if err := helper.WriteCommittedStreamError(c, info.RelayFormat, failure); err != nil {
+			info.StreamStatus.RecordError(err.Error())
+		}
+	}
 	if usage == nil || usage.TotalTokens == 0 {
 		usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		state.SetUsage(usage)
 	}
-
+	if !terminal {
+		// Settle the delivered output without generating a successful finish
+		// or passing an already-reported failure back to the controller.
+		return usage, nil
+	}
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo != nil {
 		info.ClaudeConvertInfo.Usage = usage
 	}

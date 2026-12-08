@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -231,5 +232,81 @@ func requireOrderedSubstrings(t *testing.T, s string, parts ...string) {
 		idx := strings.Index(s[offset:], part)
 		require.NotEqualf(t, -1, idx, "missing %q after byte offset %d", part, offset)
 		offset += idx + len(part)
+	}
+}
+
+func TestResponsesToChatDoesNotFinishInterruptedThinking(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const thinking = "data: " + `{"type":"response.reasoning_summary_text.delta","delta":"summary"}` + "\n\n"
+	for _, tc := range []struct{ name, event, code string }{
+		{"nested failure", `{"type":"response.failed","response":{"status":"failed","error":{"code":"quota","message":"Limit reached"}}}`, "quota"},
+		{"top-level error", `{"type":"error","code":"rate_limited","message":"Limit reached"}`, "rate_limited"},
+		{"nested error event", `{"type":"error","error":{"code":"too_busy","message":"Limit reached"}}`, "too_busy"},
+		{"eof", "", "upstream_stream_break"},
+		{"sentinel without terminal", "[DONE]", "upstream_stream_break"},
+	} {
+		for _, withThinking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/started=%t", tc.name, withThinking), func(t *testing.T) {
+				body := ""
+				if withThinking {
+					body = thinking
+				}
+				if tc.event != "" {
+					body += "data: " + tc.event + "\n\n"
+				}
+				c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+				info.SetEstimatePromptTokens(15)
+				usage, err := OaiResponsesToChatStreamHandler(c, info, resp)
+				if withThinking && tc.code == "upstream_stream_break" {
+					require.Nil(t, err)
+					require.NotNil(t, usage)
+					assert.Equal(t, 15, usage.PromptTokens)
+					assert.Positive(t, usage.CompletionTokens)
+					assert.Equal(t, 1, strings.Count(recorder.Body.String(), `"code":"upstream_stream_break"`))
+				} else {
+					require.NotNil(t, err)
+					assert.Equal(t, tc.code, err.ToOpenAIError().Code)
+					assert.Nil(t, usage)
+				}
+				assert.Equal(t, withThinking, c.Writer.Written())
+				if withThinking {
+					assert.Contains(t, recorder.Body.String(), `"reasoning_content":"summary"`)
+				}
+				assert.NotContains(t, recorder.Body.String(), `"finish_reason":"stop"`)
+				assert.NotContains(t, recorder.Body.String(), "data: [DONE]")
+			})
+		}
+	}
+}
+
+func TestResponsesToChatInterruptUsesReportedUsageAndIgnoresPreambleOnly(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const reported = `data: {"type":"response.created","response":{"usage":{"input_tokens":6,"output_tokens":2,"total_tokens":8}}}`
+	const created = `data: {"type":"response.created","response":{"status":"in_progress"}}`
+	for _, tc := range []struct {
+		event string
+		want  int
+	}{
+		{reported, 8},
+		{created, 0},
+	} {
+		c, recorder, resp, info := newResponsesChatTestContext(t, tc.event+"\n\n", true)
+		info.SetEstimatePromptTokens(15)
+		usage, failure := OaiResponsesToChatStreamHandler(c, info, resp)
+		require.True(t, c.Writer.Written())
+		if tc.want == 0 {
+			require.NotNil(t, failure)
+			assert.Nil(t, usage)
+			assert.NotContains(t, recorder.Body.String(), "upstream_stream_break")
+		} else {
+			require.Nil(t, failure)
+			require.NotNil(t, usage)
+			assert.Equal(t, tc.want, usage.TotalTokens)
+			assert.Equal(t, 1, strings.Count(recorder.Body.String(), "upstream_stream_break"))
+		}
 	}
 }

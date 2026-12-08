@@ -72,6 +72,37 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	return &usage, nil
 }
 
+// Responses errors appear inside response.failed, inside error, or as the
+// flat code/message payload on an error event.
+func responsesStreamFailure(event *dto.ResponsesStreamResponse, data string) *types.NewAPIError {
+	if event.Response != nil {
+		if detail := event.Response.GetOpenAIError(); detail != nil && detail.Message != "" {
+			return types.WithOpenAIError(*detail, http.StatusInternalServerError)
+		}
+	}
+	var envelope struct {
+		Error   *types.OpenAIError `json:"error"`
+		Code    string             `json:"code"`
+		Message string             `json:"message"`
+	}
+	if err := common.UnmarshalJsonStr(data, &envelope); err == nil {
+		if envelope.Error != nil && envelope.Error.Message != "" {
+			return types.WithOpenAIError(*envelope.Error, http.StatusInternalServerError)
+		}
+		if envelope.Message != "" {
+			return types.WithOpenAIError(types.OpenAIError{Code: envelope.Code, Message: envelope.Message}, http.StatusInternalServerError)
+		}
+	}
+	return types.NewOpenAIError(fmt.Errorf("upstream stream returned %s", event.Type), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+}
+
+func interruptedResponsesStream() *types.NewAPIError {
+	return types.WithOpenAIError(types.OpenAIError{
+		Type: "upstream_error", Code: "upstream_stream_break",
+		Message: "Upstream stream ended before the Responses terminal event",
+	}, http.StatusBadGateway)
+}
+
 func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -98,7 +129,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		terminal := false
 		switch streamResponse.Type {
-		case "response.completed", "response.done", "response.incomplete", "response.failed", "response.error", "response.cancelled", "response.canceled":
+		case "response.completed", "response.done", "response.incomplete", "response.failed", "response.error", "error", "response.cancelled", "response.canceled":
 			terminal = true
 			responseStatus, incompleteReason := "", ""
 			if streamResponse.Response != nil {
@@ -157,31 +188,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				imageCounter.Commit(info)
 				imageCommitted = true
 			}
-		case "response.failed", "response.error":
+		case "response.failed", "response.error", "error":
 			if !imageCommitted {
 				imageCounter.Reset()
 				imageCounter.Commit(info)
 				imageCommitted = true
 			}
-			streamErr := fmt.Errorf("upstream stream returned %s", streamResponse.Type)
-			if streamResponse.Response != nil {
-				if openAIError := streamResponse.Response.GetOpenAIError(); openAIError != nil {
-					errorCode := ""
-					if openAIError.Code != nil {
-						errorCode = strings.TrimSpace(fmt.Sprint(openAIError.Code))
-					}
-					errorMessage := strings.TrimSpace(openAIError.Message)
-					switch {
-					case errorCode != "" && errorMessage != "":
-						streamErr = fmt.Errorf("upstream stream returned %s (%s): %s", streamResponse.Type, errorCode, errorMessage)
-					case errorCode != "":
-						streamErr = fmt.Errorf("upstream stream returned %s (%s)", streamResponse.Type, errorCode)
-					case errorMessage != "":
-						streamErr = fmt.Errorf("upstream stream returned %s: %s", streamResponse.Type, errorMessage)
-					}
-				}
-			}
-			sr.Stop(streamErr)
+			failure := responsesStreamFailure(&streamResponse, data)
+			sr.Stop(fmt.Errorf("upstream stream returned %s (%s): %s", streamResponse.Type, failure.GetErrorCode(), failure.Error()))
 		case "response.incomplete", "response.cancelled", "response.canceled":
 			if !imageCommitted {
 				imageCounter.Reset()
@@ -220,6 +234,21 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Done()
 		}
 	})
+
+	// An SSE sentinel or a clean socket close does not prove the Responses
+	// request finished. Keep any billable usage from a partially delivered reply.
+	if info.StreamStatus.DeliverySnapshot().TerminalEvent == "" && c.Request.Context().Err() == nil {
+		failure := interruptedResponsesStream()
+		info.StreamStatus.RecordError(failure.Error())
+		if !c.Writer.Written() {
+			return nil, failure
+		}
+		if info.StreamStatus.EndReason != relaycommon.StreamEndReasonHandlerStop {
+			if err := helper.WriteCommittedStreamError(c, types.RelayFormatOpenAIResponses, failure); err != nil {
+				info.StreamStatus.RecordError(err.Error())
+			}
+		}
+	}
 
 	if !upstreamUsageSeen && usage.CompletionTokens == 0 {
 		// 计算输出文本的 token 数量

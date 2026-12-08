@@ -112,6 +112,18 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			if c.Request.Context().Err() != nil {
+				return
+			}
+			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+				if err := helper.WriteCommittedStreamError(c, relayFormat, newAPIError); err != nil {
+					logger.LogError(c, fmt.Sprintf("failed to send stream error: %s", common.LocalLogPreview(err.Error())))
+				}
+				return
+			}
+			if !c.Writer.Written() && c.GetBool("event_stream_headers_set") {
+				c.Header("Content-Type", "application/json; charset=utf-8")
+			}
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
 				helper.WssError(c, ws, newAPIError.ToOpenAIError())
@@ -429,6 +441,9 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 }
 
 func shouldRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) bool {
+	if (c.Request != nil && c.Request.Context().Err() != nil) || (c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")) {
+		return false
+	}
 	return service.ShouldRetryRelayError(c, err, retryTimes)
 }
 
