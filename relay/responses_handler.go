@@ -3,7 +3,6 @@ package relay
 import (
 	"bytes"
 	"fmt"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"io"
 	"net/http"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -127,12 +127,18 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
-		// apply param override
+		jsonData, pluginErr := requestplugin.Outbound(c, info, jsonData)
+		if pluginErr != nil {
+			return pluginErr
+		}
 		if len(info.ParamOverride) > 0 {
 			jsonData, err = applyResponsesHTTPParamOverrides(jsonData, convertedRequest, info)
 			if err != nil {
 				return newAPIErrorFromParamOverride(err)
 			}
+		}
+		if pluginErr := requestplugin.Egress(c, info, jsonData); pluginErr != nil {
+			return pluginErr
 		}
 
 		logger.LogDebug(c, "requestBody: %s", jsonData)
