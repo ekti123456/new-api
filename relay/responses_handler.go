@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"fmt"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"io"
 	"net/http"
 	"strings"
@@ -104,6 +105,9 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 					return newAPIErrorFromParamOverride(err)
 				}
 			}
+		}
+		if pluginErr := requestplugin.PassThrough(c, info, storage); pluginErr != nil {
+			return pluginErr
 		}
 		requestBody = common.ReaderOnly(storage)
 	} else {

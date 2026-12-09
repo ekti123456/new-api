@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,19 @@ type UpstreamFirstResponseTiming struct {
 }
 
 type RelayInfo struct {
+	// RequestPluginSteps is the audit of the request plugin runs, every
+	// stage and attempt in order.
+	RequestPluginSteps []RequestPluginStep
+	// RequestPluginHeaders are the header.patch effects of the current
+	// attempt's outbound stage; ApplyHeaderOverride applies them last.
+	RequestPluginHeaders []requestpatch.Effect
+	// RequestPluginRecord is the public record of the request plugin changes:
+	// the request's ingress, then the current attempt's stages.
+	RequestPluginRecord []RequestPluginRecord
+	// requestPluginIngressRecord counts the ingress entries of
+	// RequestPluginRecord, which every attempt keeps.
+	requestPluginIngressRecord int
+
 	// EmptyUpstreamResponse marks a stream with neither measured usage nor output.
 	// Its reservation must be released rather than settled as estimated usage.
 	EmptyUpstreamResponse      bool
@@ -214,6 +228,12 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 	headerOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelHeaderOverride)
 	apiType, _ := common.ChannelType2APIType(channelType)
+	pinnedProvider, _ := common.GetContextKey(c, constant.ContextKeyProviderPlugin)
+	if channelType == constant.ChannelTypeTaskPlugin && pinnedProvider != nil {
+		apiType = constant.APITypeProviderPlugin
+	}
+	info.RequestPluginHeaders = nil
+	info.RequestPluginRecord = info.RequestPluginRecord[:min(info.requestPluginIngressRecord, len(info.RequestPluginRecord))]
 	channelMeta := &ChannelMeta{
 		ChannelType:          channelType,
 		ChannelId:            common.GetContextKeyInt(c, constant.ContextKeyChannelId),
@@ -839,6 +859,7 @@ func (info *RelayInfo) HasSendResponse() bool {
 }
 
 type TaskRelayInfo struct {
+	OriginTasks  []OriginTaskRef
 	Action       string
 	OriginTaskID string
 	// PublicTaskID 是提交时预生成的 task_xxxx 格式公开 ID，
@@ -936,15 +957,17 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 }
 
 type TaskInfo struct {
-	Code             int    `json:"code"`
-	TaskID           string `json:"task_id"`
-	Status           string `json:"status"`
-	Reason           string `json:"reason,omitempty"`
-	Url              string `json:"url,omitempty"`
-	RemoteUrl        string `json:"remote_url,omitempty"`
-	Progress         string `json:"progress,omitempty"`
-	CompletionTokens int    `json:"completion_tokens,omitempty"` // 用于按倍率计费
-	TotalTokens      int    `json:"total_tokens,omitempty"`      // 用于按倍率计费
+	UsageFacts       map[string]any  `json:"usage_facts,omitempty"`
+	PluginState      json.RawMessage `json:"plugin_state,omitempty"`
+	Code             int             `json:"code"`
+	TaskID           string          `json:"task_id"`
+	Status           string          `json:"status"`
+	Reason           string          `json:"reason,omitempty"`
+	Url              string          `json:"url,omitempty"`
+	RemoteUrl        string          `json:"remote_url,omitempty"`
+	Progress         string          `json:"progress,omitempty"`
+	CompletionTokens int             `json:"completion_tokens,omitempty"` // 用于按倍率计费
+	TotalTokens      int             `json:"total_tokens,omitempty"`      // 用于按倍率计费
 }
 
 func FailTaskInfo(reason string) *TaskInfo {
@@ -1095,4 +1118,12 @@ func RemoveGeminiDisabledFields(jsonData []byte) ([]byte, error) {
 		return jsonData, nil
 	}
 	return jsonDataAfter, nil
+}
+
+type OriginTaskRef struct {
+	TaskID         string
+	UpstreamTaskID string
+	Action         string
+	Status         string
+	Data           []byte
 }

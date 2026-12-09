@@ -3,6 +3,8 @@ package common
 import (
 	"errors"
 	"fmt"
+	"github.com/MoeForge/moego/ojson"
+	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"net/http"
 	"regexp"
 	"sort"
@@ -2175,4 +2177,106 @@ func BuildParamOverrideContext(info *RelayInfo) map[string]interface{} {
 
 	ctx["is_channel_test"] = info.IsChannelTest
 	return ctx
+}
+
+// ReasoningEffortFromJSON reads the reasoning effort a JSON body of format
+// sets, and whether the body holds a reasoning control at all.
+func ReasoningEffortFromJSON(format types.RelayFormat, data []byte) (string, bool) {
+	switch format {
+	case types.RelayFormatOpenAI:
+		if effort, exists := firstStringValue(data, "reasoning_effort"); exists && effort != "" {
+			return effort, true
+		}
+		if enabled := ojson.GetBytes(data, "reasoning.enabled"); enabled.Exists() {
+			if enabled.Type != ojson.True && enabled.Type != ojson.False {
+				return "", true
+			}
+			if !enabled.Bool() {
+				return string(kitreasoning.EffortNone), true
+			}
+			if effort, exists := firstStringValue(data, "reasoning.effort"); exists && effort != "" {
+				return effort, true
+			}
+			if budget := ojson.GetBytes(data, "reasoning.max_tokens"); budget.Exists() {
+				return reasoningEffortFromBudgetValue(budget)
+			}
+			return string(kitreasoning.EffortHigh), true
+		}
+		if effort, exists := firstStringValue(data, "reasoning.effort"); exists && effort != "" {
+			return effort, true
+		}
+		if budget := ojson.GetBytes(data, "reasoning.max_tokens"); budget.Exists() {
+			return reasoningEffortFromBudgetValue(budget)
+		}
+		return "", false
+	case types.RelayFormatOpenAIResponses:
+		return firstStringValue(data, "reasoning.effort")
+	case types.RelayFormatClaude:
+		if effort, exists := firstStringValue(data, "output_config.effort"); exists && effort != "" {
+			return effort, true
+		}
+		thinkingType, hasThinkingType := firstStringValue(data, "thinking.type")
+		if thinkingType == "disabled" {
+			return string(kitreasoning.EffortNone), true
+		}
+		if budget := ojson.GetBytes(data, "thinking.budget_tokens"); budget.Exists() {
+			return reasoningEffortFromBudgetValue(budget)
+		}
+		if thinkingType == "enabled" || thinkingType == "adaptive" {
+			return string(kitreasoning.EffortHigh), true
+		}
+		return "", hasThinkingType
+	case types.RelayFormatGemini:
+		level, hasLevel := firstStringValue(data,
+			"generationConfig.thinkingConfig.thinkingLevel",
+			"generation_config.thinking_config.thinking_level",
+		)
+		if level != "" {
+			return level, true
+		}
+		for _, path := range []string{
+			"generationConfig.thinkingConfig.thinkingBudget",
+			"generation_config.thinking_config.thinking_budget",
+		} {
+			if budget := ojson.GetBytes(data, path); budget.Exists() {
+				return reasoningEffortFromBudgetValue(budget)
+			}
+		}
+		return "", hasLevel
+	default:
+		return "", false
+	}
+}
+
+func firstStringValue(data []byte, paths ...string) (string, bool) {
+	for _, path := range paths {
+		value := ojson.GetBytes(data, path)
+		if !value.Exists() {
+			continue
+		}
+		if value.Type != ojson.String {
+			return "", true
+		}
+		return strings.TrimSpace(value.String()), true
+	}
+	return "", false
+}
+
+func reasoningEffortFromBudgetValue(value ojson.Result) (string, bool) {
+	if value.Type != ojson.Number {
+		return "", true
+	}
+	budget := value.Float()
+	switch {
+	case budget == 0:
+		return string(kitreasoning.EffortNone), true
+	case budget < 0:
+		return string(kitreasoning.EffortHigh), true
+	case budget <= 1024:
+		return string(kitreasoning.EffortLow), true
+	case budget <= 8192:
+		return string(kitreasoning.EffortMedium), true
+	default:
+		return string(kitreasoning.EffortHigh), true
+	}
 }

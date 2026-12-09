@@ -313,3 +313,7 @@ This enables future evolution without breaking existing expressions.
 | Frontend display | `web/src/helpers/render.jsx`, `web/src/helpers/utils.jsx` |
 | Model detail | `web/src/components/table/model-pricing/modal/components/DynamicPricingBreakdown.jsx` |
 | Log display | `web/src/hooks/usage-logs/useUsageLogsData.jsx`, `web/src/components/table/usage-logs/UsageLogsColumnDefs.jsx` |
+
+### Plugin task usage
+
+A task plugin may declare numeric or enum fields in its usage schema. A task pricing expression reads the validated values with `u("field")`, for example `u("seconds") * 0.05` for a charge of USD 0.05 per second. The expression returns the price of one task in USD. The host applies the group ratio once. It saves the pricing expression and input usage at submission, then settles the difference using the completion usage returned by the producing plugin version.

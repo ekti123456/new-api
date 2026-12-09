@@ -210,6 +210,13 @@ func InitDB() (err error) {
 }
 
 func InitLogDB() (err error) {
+	defer func() {
+		if err == nil && LOG_DB != nil && common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+			var version int
+			postgresLogJSONPredicate = LOG_DB.Raw("SHOW server_version_num").Scan(&version).Error == nil && version >= 160000
+		}
+	}()
+
 	if os.Getenv("LOG_SQL_DSN") == "" {
 		LOG_DB = DB
 		common.SetLogDatabaseType(common.MainDatabaseType())
@@ -276,6 +283,9 @@ func migrateDB() error {
 		&QuotaData{},
 		&UserAgentStat{},
 		&Task{},
+		&TaskPluginKey{},
+		&TaskPluginSource{},
+		&TaskPlugin{},
 		&Model{},
 		&Vendor{},
 		&PrefillGroup{},
@@ -348,6 +358,9 @@ func migrateDBFast() error {
 		{&QuotaData{}, "QuotaData"},
 		{&UserAgentStat{}, "UserAgentStat"},
 		{&Task{}, "Task"},
+		{&TaskPluginKey{}, "TaskPluginKey"},
+		{&TaskPluginSource{}, "TaskPluginSource"},
+		{&TaskPlugin{}, "TaskPlugin"},
 		{&Model{}, "Model"},
 		{&Vendor{}, "Vendor"},
 		{&PrefillGroup{}, "PrefillGroup"},

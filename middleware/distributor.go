@@ -3,6 +3,7 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"io"
 	"net/http"
 	"slices"
@@ -372,7 +373,7 @@ func Distribute() func(c *gin.Context) {
 // Only Advanced Custom (type 58) channels are path-checked; all other channel types
 // always pass. A type-58 channel is usable only when one of its routes matches.
 func channelSupportsRequestPath(channel *model.Channel, requestPath string, requestModel string) bool {
-	if channel == nil {
+	if channel == nil || !channel.PluginRouteAllowed(requestPath, requestModel) {
 		return false
 	}
 	if channel.Type != constant.ChannelTypeAdvancedCustom {
@@ -449,6 +450,9 @@ func getJSONStringValue(result gjson.Result, field string) (string, error) {
 }
 
 func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
+	if c.GetString("expected_task_plugin_key") != "" {
+		return &ModelRequest{Model: c.GetString("resolved_task_model")}, true, nil
+	}
 	var modelRequest ModelRequest
 	shouldSelectChannel := true
 	var err error
@@ -649,7 +653,42 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelType, channel.Type)
 	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, channel.CreatedTime)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, channel.GetSetting())
-	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, channel.GetOtherSettings())
+	otherSettings := channel.GetOtherSettings()
+	expected := c.GetString("expected_task_plugin_key")
+	common.SetContextKey(c, constant.ContextKeyProviderPlugin, nil)
+	if expected == "" && (channel.Type == constant.ChannelTypeTaskPlugin || channel.Type == constant.ChannelTypeNewAPI) && c.Request != nil {
+		generation := jsplugin.DefaultRegistry.Generation()
+		bindings := generation.LookupEndpointCandidates(c.Request.Method, c.Request.URL.Path, modelName)
+		for _, binding := range bindings {
+			if !channel.GetSetting().BindsTaskPlugin(binding.Plugin.Meta.Key) {
+				continue
+			}
+			if _, provider := binding.Plugin.Meta.ChannelRelayRoute(otherSettings.PluginRoutes, c.Request.URL.Path, modelName); provider {
+				continue
+			}
+			expected = binding.Plugin.Meta.Key
+			c.Set("expected_task_plugin_key", expected)
+			c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: generation, Plugin: binding.Plugin})
+			c.Set(jsplugin.ContextKeyPinnedEndpoint, jsplugin.PinnedEndpoint{Generation: generation, Plugin: binding.Plugin, Protocol: binding.Protocol, Operation: binding.Operation, Model: modelName, Candidates: []jsplugin.ProtocolBinding{binding}})
+			break
+		}
+	}
+	if expected != "" {
+		if (channel.Type != constant.ChannelTypeTaskPlugin && channel.Type != constant.ChannelTypeNewAPI) || !channel.GetSetting().BindsTaskPlugin(expected) {
+			return types.NewErrorWithStatusCode(errors.New("channel is not bound to the requested plugin"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable)
+		}
+		c.Set("platform", expected)
+		c.Set("task_plugin_key", expected)
+	} else if channel.Type == constant.ChannelTypeTaskPlugin {
+		generation := jsplugin.DefaultRegistry.Generation()
+		plugin, ok := generation.Get(channel.GetSetting().TaskPluginKey)
+		if !ok || !plugin.Meta.HasProviderPart() {
+			return types.NewErrorWithStatusCode(errors.New("provider plugin unavailable"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable)
+		}
+		common.SetContextKey(c, constant.ContextKeyProviderPlugin, jsplugin.PinnedPlugin{Generation: generation, Plugin: plugin})
+		otherSettings.AdvancedCustom = plugin.Meta.ChannelRelayConfig(plugin.ChannelConfigFor(otherSettings.PluginConfig), otherSettings.PluginRoutes)
+	}
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, otherSettings)
 	paramOverride := channel.GetParamOverride()
 	headerOverride := channel.GetHeaderOverride()
 	if mergedParam, applied := service.ApplyChannelAffinityOverrideTemplate(c, paramOverride); applied {

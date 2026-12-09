@@ -29,6 +29,7 @@ import {
   Radio,
   Share2,
   ServerCog,
+  Puzzle,
   Settings,
   Ticket,
   User,
@@ -154,6 +155,18 @@ export function useSidebarData(): SidebarData {
             title: t('Subscriptions'),
             url: '/subscriptions',
             icon: CreditCard,
+          },
+          {
+            title: t('Request processing'),
+            url: '/request-processing',
+            icon: ListTodo,
+            requiredRole: ROLE.SUPER_ADMIN,
+          },
+          {
+            title: t('Plugins'),
+            url: '/task-plugins',
+            icon: Puzzle,
+            requiredRole: ROLE.SUPER_ADMIN,
           },
           {
             title: t('System Info'),

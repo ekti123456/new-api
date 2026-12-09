@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"fmt"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"io"
 	"net/http"
 	"strings"
@@ -51,6 +52,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		if pluginErr := requestplugin.PassThrough(c, info, storage); pluginErr != nil {
+			return pluginErr
+		}
 		requestBody = common.ReaderOnly(storage)
 	} else {
 		convertedRequest, err := adaptor.ConvertImageRequest(c, info, *request)
@@ -69,11 +73,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 			}
 
 			// apply param override
-			if len(info.ParamOverride) > 0 {
-				jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-				if err != nil {
-					return newAPIErrorFromParamOverride(err)
-				}
+			jsonData, pluginErr := applyRelayRequestOverrides(c, info, jsonData)
+			if pluginErr != nil {
+				return pluginErr
 			}
 
 			logger.LogDebug(c, "image request body: %s", jsonData)

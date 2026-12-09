@@ -50,11 +50,10 @@ func EmbeddingHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
-	if len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-		if err != nil {
-			return newAPIErrorFromParamOverride(err)
-		}
+	jsonData, pluginErr := applyRelayRequestOverrides(c, info, jsonData)
+
+	if pluginErr != nil {
+		return pluginErr
 	}
 
 	logger.LogDebug(c, "converted embedding request body: %s", jsonData)

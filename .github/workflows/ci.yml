@@ -84,5 +84,7 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      - name: Test
-        run: bun test
+      - name: Vitest suites
+        run: bun run vitest run
+      - name: Native test suites
+        run: git grep -lz -E '(node|bun):test' -- 'src/*.test.ts' 'src/*.test.tsx' | xargs -0 -r -n 1 bun test

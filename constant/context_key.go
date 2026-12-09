@@ -96,3 +96,20 @@ const (
 	// duplicate entries.
 	ContextKeyAuditLogged ContextKey = "audit_logged"
 )
+
+const // ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
+// request's last consume log, which request plugin report hooks read.
+ContextKeyConsumeLog ContextKey = "consume_log"
+
+const // ContextKeyProviderPlugin holds the jsplugin.PinnedPlugin whose relay
+// routes serve this request on a task plugin channel.
+ContextKeyProviderPlugin ContextKey = "provider_plugin"
+
+const // ContextKeyUpstreamRequestOrigin is the scheme and host of the last upstream
+// request, which differs from the base URL for absolute Advanced Custom routes
+// and for adaptors that build official endpoints themselves.
+ContextKeyUpstreamRequestOrigin ContextKey = "upstream_request_origin"
+
+const ContextKeyChannelConstraints ContextKey = "channel_constraints"
+
+const ContextKeyOriginTasks ContextKey = "origin_tasks"

@@ -268,3 +268,5 @@ const (
 	TopUpStatusFailed  = "failed"
 	TopUpStatusExpired = "expired"
 )
+
+var DefaultLanguage string

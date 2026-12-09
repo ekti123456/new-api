@@ -81,6 +81,9 @@ export type Channel = z.infer<typeof channelSchema>
 // ============================================================================
 
 export interface ChannelSettings {
+  task_plugin_key?: string
+  task_extend_plugin_keys?: string[]
+  request_plugins?: string[]
   force_format?: boolean
   thinking_to_content?: boolean
   proxy?: string

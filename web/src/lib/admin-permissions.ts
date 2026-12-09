@@ -25,9 +25,11 @@ export type AdminCapabilities = AdminPermissionMatrix
 
 export const ADMIN_PERMISSION_RESOURCES = {
   CHANNEL: 'channel',
+  TASK_PLUGIN: 'task_plugin',
 } as const
 
 export const ADMIN_PERMISSION_ACTIONS = {
+  BIND: 'bind',
   READ: 'read',
   OPERATE: 'operate',
   WRITE: 'write',

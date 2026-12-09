@@ -3,10 +3,13 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"io"
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -140,6 +143,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
+	var relayInfo *relaycommon.RelayInfo
+	var ingressSteps []relaycommon.RequestPluginStep
+	var ingressRecord []relaycommon.RequestPluginRecord
+	defer func() { requestplugin.Report(c, relayFormat, relayInfo, ingressRecord, newAPIError) }()
+	if relayFormat == types.RelayFormatOpenAIRealtime {
+		requestplugin.StartRealtime(c)
+	} else {
+		ingressSteps, ingressRecord, newAPIError = requestplugin.Ingress(c, relayFormat)
+		if newAPIError != nil {
+			rejected := &relaycommon.RelayInfo{}
+			rejected.SetRequestPluginIngress(ingressSteps, ingressRecord)
+			service.RecordRelayErrorLog(c, 0, newAPIError, rejected)
+			return
+		}
+	}
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		// Map "request body too large" to 413 so clients can handle it correctly
@@ -151,11 +169,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
-	relayInfo, err := relaycommon.GenRelayInfo(c, relayFormat, request, ws)
+	relayInfo, err = relaycommon.GenRelayInfo(c, relayFormat, request, ws)
 	if err != nil {
 		newAPIError = types.NewError(err, types.ErrorCodeGenRelayInfoFailed)
 		return
 	}
+	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
 
 	needSensitiveCheck := setting.ShouldCheckPromptSensitive()
 	needCountToken := constant.CountToken
@@ -268,6 +287,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
 
+		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
+
 		switch relayFormat {
 		case types.RelayFormatOpenAIRealtime:
 			newAPIError = relay.WssHelper(c, relayInfo)
@@ -278,6 +299,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		default:
 			newAPIError = relayHandler(c, relayInfo)
 		}
+		finishReply()
 
 		if newAPIError == nil {
 			if diagnostic, ok := common.GetCodexDispatchDiagnostic(c, relayInfo.ChannelId, http.StatusServiceUnavailable); ok && diagnostic.Stream {
@@ -471,10 +493,29 @@ func RelayMidjourney(c *gin.Context) {
 		mjErr = relay.RelayMidjourneyTask(c, relayInfo.RelayMode)
 	case relayconstant.RelayModeMidjourneyTaskImageSeed:
 		mjErr = relay.RelayMidjourneyTaskImageSeed(c)
-	case relayconstant.RelayModeSwapFace:
-		mjErr = relay.RelaySwapFace(c, relayInfo)
 	default:
-		mjErr = relay.RelayMidjourneySubmit(c, relayInfo)
+		_, steps, record, pluginErr := requestplugin.SubmitIngress(c, types.RelayFormatMjProxy, common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+		relayInfo.SetRequestPluginIngress(steps, record)
+		channelID := 0
+		if pluginErr == nil {
+			relayInfo.InitChannelMeta(c)
+			channelID = relayInfo.ChannelId
+			_, pluginErr = requestplugin.TaskAttempt(c, relayInfo)
+		}
+		defer func() { requestplugin.Report(c, types.RelayFormatMjProxy, relayInfo, record, pluginErr) }()
+		if pluginErr != nil {
+			service.RecordRelayErrorLog(c, channelID, pluginErr, relayInfo)
+			c.JSON(pluginErr.StatusCode, gin.H{"description": pluginErr.MaskSensitiveErrorWithStatusCode(), "type": pluginErr.GetErrorCode(), "code": 4})
+			return
+		}
+		if relayInfo.RelayMode == relayconstant.RelayModeSwapFace {
+			mjErr = relay.RelaySwapFace(c, relayInfo)
+		} else {
+			mjErr = relay.RelayMidjourneySubmit(c, relayInfo)
+		}
+		if mjErr != nil {
+			pluginErr = types.NewErrorWithStatusCode(errors.New(mjErr.Description), types.ErrorCodeBadResponse, http.StatusBadRequest)
+		}
 	}
 	//err = relayMidjourneySubmit(c, relayMode)
 	log.Println(mjErr)
@@ -549,10 +590,49 @@ func RelayTask(c *gin.Context) {
 		return
 	}
 
+	outcome, taskErr := executeTaskSubmission(c, relayInfo)
+	if taskErr != nil {
+		if !c.Writer.Written() {
+			respondTaskError(c, taskErr)
+		}
+		return
+	}
+	if outcome.Result.Plugin != nil && !c.Writer.Written() {
+		presentBoundPluginTask(c, outcome.Task)
+	}
+}
+
+type taskSubmissionOutcome struct {
+	Result    *relay.TaskSubmitResult
+	Task      *model.Task
+	RelayInfo *relaycommon.RelayInfo
+}
+
+func executeTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (outcome *taskSubmissionOutcome, taskErr *taskdto.TaskError) {
+	durable := false
 	var result *relay.TaskSubmitResult
-	var taskErr *taskdto.TaskError
+	format := types.RelayFormat(types.RelayFormatTask)
+	if pinned, ok := common.GetContextKeyType[jsplugin.PinnedEndpoint](c, jsplugin.ContextKeyPinnedEndpoint); ok && (pinned.Protocol == string(types.RelayFormatOpenAIResponses) || pinned.Protocol == jsplugin.ProtocolOpenAIImage) {
+		format = types.RelayFormat(pinned.Protocol)
+	}
+	ingressModel := relayInfo.OriginModelName
+	if ingressModel == "" {
+		ingressModel = common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	}
+	changed, steps, record, ingressErr := requestplugin.SubmitIngress(c, format, ingressModel)
+	relayInfo.SetRequestPluginIngress(steps, record)
+	defer func() { requestplugin.Report(c, format, relayInfo, record, taskReportError(taskErr)) }()
+	if ingressErr != nil {
+		service.RecordRelayErrorLog(c, 0, ingressErr, relayInfo)
+		return nil, requestplugin.TaskError(ingressErr)
+	}
+	if changed {
+		if taskErr = middleware.RefreshTaskPluginRequest(c); taskErr != nil {
+			return nil, taskErr
+		}
+	}
 	defer func() {
-		if taskErr != nil && relayInfo.Billing != nil {
+		if !c.Writer.Written() && !durable && taskErr != nil && relayInfo.Billing != nil {
 			relayInfo.Billing.Refund(c)
 		}
 	}()
@@ -606,6 +686,10 @@ func RelayTask(c *gin.Context) {
 			break
 		}
 
+		if requestplugin.Stopped(taskErr) {
+			service.RecordRelayErrorLog(c, channel.Id, taskReportError(taskErr), relayInfo)
+			break
+		}
 		if !taskErr.LocalError {
 			processChannelError(c,
 				*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey,
@@ -626,10 +710,12 @@ func RelayTask(c *gin.Context) {
 
 	// ── 成功：结算 + 日志 + 插入任务 ──
 	if taskErr == nil {
-		if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
-			common.SysError("settle task billing error: " + settleErr.Error())
+		if result.Plugin == nil {
+			if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
+				common.SysError("settle task billing error: " + settleErr.Error())
+			}
+			service.LogTaskConsumption(c, relayInfo)
 		}
-		service.LogTaskConsumption(c, relayInfo)
 
 		task := model.InitTask(result.Platform, relayInfo)
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
@@ -648,14 +734,61 @@ func RelayTask(c *gin.Context) {
 		task.Quota = result.Quota
 		task.Data = result.TaskData
 		task.Action = relayInfo.Action
+		task.PrivateData.RequestPlugins = requestplugin.TaskReport(c, relayInfo)
+		if plugin := result.Plugin; plugin != nil {
+			task.PrivateData.BillingContext.TaskUsageSnapshot = relayInfo.TieredBillingSnapshot
+			_, sourceHash := plugin.SourceSnapshot()
+			task.PrivateData.Execution = &model.TaskExecutionSnapshot{RequestID: c.GetString(common.RequestIdKey), RequestPath: c.Request.URL.Path, TaskPlugin: &model.TaskPluginSnapshot{SourceHash: sourceHash, Key: plugin.Meta.Key, Name: plugin.Meta.Name, Version: plugin.Meta.Version, APIVersion: plugin.Meta.APIVersion}}
+			task.PrivateData.PluginState = plugin.Receipt.PluginState
+			if credential, ok := jsplugin.ParseCredential(relayInfo.ApiKey); ok {
+				task.PrivateData.CredentialAccount = credential.AccountID
+			} else {
+				task.PrivateData.Key = relayInfo.ApiKey
+			}
+			if immediate := plugin.Receipt.Immediate; immediate != nil {
+				task.Status = model.TaskStatus(immediate.Status)
+				task.Progress = immediate.Progress
+				task.PrivateData.ResultURL = immediate.Url
+				task.FailReason = immediate.Reason
+				if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+					task.FinishTime = time.Now().Unix()
+					task.Progress = "100%"
+				}
+			}
+		}
 		if insertErr := task.Insert(); insertErr != nil {
 			common.SysError("insert task error: " + insertErr.Error())
+			if result.Plugin != nil {
+				if c.Writer.Written() {
+					if err := service.SettleBilling(c, relayInfo, result.Quota); err != nil {
+						common.SysError("settle streamed task: " + err.Error())
+					} else {
+						service.LogTaskConsumption(c, relayInfo)
+					}
+				}
+				taskErr = service.TaskErrorWrapperLocal(errors.New("could not persist plugin task"), "task_insert_failed", http.StatusInternalServerError)
+				return nil, taskErr
+			}
 		}
-	}
+		durable = true
+		requestplugin.TaskCreated(c)
+		if result.Plugin != nil {
+			if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+				defer requestplugin.ReportTask(task)
+			}
+			if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
+				common.SysError("settle plugin task billing: " + settleErr.Error())
+				return nil, service.TaskErrorWrapperLocal(errors.New("failed to settle task billing"), "task_settlement_failed", http.StatusInternalServerError)
+			}
+			service.LogTaskConsumption(c, relayInfo)
+			if task.Status == model.TaskStatusFailure {
+				service.RefundTaskQuota(c, task, task.FailReason)
+			}
 
-	if taskErr != nil {
-		respondTaskError(c, taskErr)
+		}
+		return &taskSubmissionOutcome{Result: result, Task: task, RelayInfo: relayInfo}, nil
 	}
+	return nil, taskErr
 }
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
@@ -667,7 +800,7 @@ func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 }
 
 func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *taskdto.TaskError, retryTimes int) bool {
-	if taskErr == nil {
+	if taskErr == nil || taskErr.NoRetry || c.Writer.Written() {
 		return false
 	}
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
@@ -706,4 +839,63 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *taskdto.TaskEr
 		return false
 	}
 	return true
+}
+
+// RelayTaskPluginEndpoint keeps unclaimed shared-endpoint traffic on its
+// existing handler while claimed requests enter the generation-pinned
+// host-owned protocol bridge.
+func RelayTaskPluginEndpoint(c *gin.Context, fallback gin.HandlerFunc) {
+	if _, ok := c.Get(jsplugin.ContextKeyPinnedEndpoint); ok {
+		middleware.PrepareTaskPluginEndpoint()(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+	pinnedValue, exists := c.Get(jsplugin.ContextKeyPinnedEndpoint)
+	if !exists {
+		fallback(c)
+		return
+	}
+	pinned, ok := pinnedValue.(jsplugin.PinnedEndpoint)
+	if !ok || pinned.Plugin == nil || pinned.Generation == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": gin.H{
+				"message": "Task protocol request failed",
+				"type":    "new_api_error",
+				"code":    "task_protocol_error",
+			},
+		})
+		return
+	}
+	switch pinned.Protocol {
+	case "openai_responses":
+		serveTaskPluginProtocol(c, pinned, defaultPluginProtocolBridgeDeps())
+	case jsplugin.ProtocolOpenAIImage:
+		serveTaskPluginImageProtocol(c, pinned, defaultPluginProtocolBridgeDeps())
+	default:
+		fallback(c)
+	}
+}
+
+// taskReportError is the error a task submission's client received, as the
+// request plugins' report record shows it; nil when it succeeded.
+func taskReportError(taskErr *taskdto.TaskError) *types.NewAPIError {
+	if taskErr == nil {
+		return nil
+	}
+	err := taskErr.Error
+	if err == nil {
+		err = errors.New(taskErr.Message)
+	}
+	return types.NewErrorWithStatusCode(err, types.ErrorCode(taskErr.Code), taskErr.StatusCode)
+}
+
+// taskSubmissionAPIError adapts a task error for the shared relay error paths.
+// TaskError.Error is nil for many local rejections, so fall back to the message.
+func taskSubmissionAPIError(taskErr *taskdto.TaskError) *types.NewAPIError {
+	err := taskErr.Error
+	if err == nil {
+		err = errors.New(taskErr.Message)
+	}
+	return types.NewOpenAIError(err, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode)
 }

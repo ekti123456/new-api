@@ -17,24 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
-/*
-Copyright (C) 2023-2026 QuantumNous
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
-*/
 import {
   Copy,
   Check,
@@ -90,6 +72,10 @@ import {
 } from '../../lib/utils'
 import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
 import { BillingRequestDetails } from '../billing-request-details'
+import {
+  RequestPluginRecord,
+  RequestPluginAdminSteps,
+} from '../request-plugin-record'
 import { RequestTypeBadge } from '../request-type-badge'
 import { StreamDeliveryDetails } from '../stream-delivery-details'
 import { UpstreamErrorDetails } from '../upstream-error-details'
@@ -1244,6 +1230,19 @@ export function DetailsDialog(props: DetailsDialogProps) {
           )}
 
         {/* Stream status details */}
+        {props.isAdmin &&
+          Boolean(other?.admin_info?.request_plugins?.length) && (
+            <DetailSection label={t('Request processing steps')}>
+              <RequestPluginAdminSteps
+                steps={other?.admin_info?.request_plugins ?? []}
+              />
+            </DetailSection>
+          )}
+        {Boolean(other?.request_plugins?.length) && (
+          <DetailSection label={t('Request processing')}>
+            <RequestPluginRecord items={other?.request_plugins ?? []} />
+          </DetailSection>
+        )}
         {other?.stream_status &&
           (other.stream_status.status !== 'ok' ||
             other.stream_status.delivery) && (

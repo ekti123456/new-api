@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -82,6 +84,12 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
+	selectionPath := param.RequestPath
+	if param.Ctx != nil {
+		if key := param.Ctx.GetString("expected_task_plugin_key"); key != "" {
+			selectionPath = "/v1/tasks/" + key
+		}
+	}
 	var channel *model.Channel
 	var err error
 	selectGroup := param.TokenGroup
@@ -128,7 +136,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
 			var selectionErr error
-			channel, selectionErr = options.SelectChannel(autoGroup, param.ModelName, priorityRetry, param.RequestPath)
+			channel, selectionErr = options.SelectChannel(autoGroup, param.ModelName, priorityRetry, selectionPath)
 			if selectionErr != nil && len(param.FullWSChannels) > 0 {
 				return nil, autoGroup, selectionErr
 			}
@@ -169,10 +177,103 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = options.SelectChannel(selectGroup, param.ModelName, param.GetRetry(), param.RequestPath)
+		channel, err = options.SelectChannel(selectGroup, param.ModelName, param.GetRetry(), selectionPath)
 		if err != nil {
 			return nil, selectGroup, err
 		}
 	}
 	return channel, selectGroup, nil
+}
+
+func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
+	if c == nil {
+		return
+	}
+	channelTypes, pluginKeys := pinnedTaskPluginIdentities(c, pluginKey)
+	filter := dto.ChannelFilter{
+		Kind:                   dto.FilterTaskPluginIdentity,
+		TaskPluginKey:          pluginKey,
+		TaskPluginChannelTypes: channelTypes,
+		TaskPluginKeys:         pluginKeys,
+	}
+	if c.Request != nil && c.Request.URL != nil {
+
+		filter.RequestPath = common.NormalizeRelayPath(c.Request.URL.Path)
+	}
+	GetChannelConstraints(c).AddFilter(filter)
+}
+
+func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []string) {
+	if c == nil || expected == "" {
+		return nil, nil
+	}
+	// A shared host endpoint and a native route several plugins declare both
+	// admit a channel of any candidate.
+	var generation *jsplugin.RoutingGeneration
+	var candidates []*jsplugin.LoadedPlugin
+	if value, exists := c.Get(jsplugin.ContextKeyPinnedEndpoint); exists {
+		if pinned, ok := value.(jsplugin.PinnedEndpoint); ok && len(pinned.Candidates) > 1 {
+			generation = pinned.Generation
+			for _, candidate := range pinned.Candidates {
+				candidates = append(candidates, candidate.Plugin)
+			}
+		}
+	} else if value, exists := c.Get(jsplugin.ContextKeyPinnedRoute); exists {
+		if pinned, ok := value.(jsplugin.PinnedRoute); ok && len(pinned.Candidates) > 1 {
+			generation = pinned.Generation
+			for _, candidate := range pinned.Candidates {
+				candidates = append(candidates, candidate.Plugin)
+			}
+		}
+	}
+	if generation != nil {
+		expectedFound := false
+		channelTypes := make([]int, 0, len(candidates))
+		pluginKeys := make([]string, 0, len(candidates))
+		seen := make(map[int]struct{}, len(candidates))
+		for _, candidate := range candidates {
+			if candidate == nil {
+				continue
+			}
+			if candidate.Meta.Key == expected {
+				expectedFound = true
+			}
+			pluginKeys = append(pluginKeys, candidate.Meta.Key)
+			for _, channelType := range candidate.Meta.ChannelTypes {
+				if _, duplicate := seen[channelType]; duplicate {
+					continue
+				}
+				seen[channelType] = struct{}{}
+				channelTypes = append(channelTypes, channelType)
+			}
+		}
+		if expectedFound {
+			return channelTypes, pluginKeys
+		}
+	}
+	value, exists := c.Get(jsplugin.ContextKeyPinnedPlugin)
+	pinned, ok := value.(jsplugin.PinnedPlugin)
+	if !exists || !ok || pinned.Generation == nil || pinned.Plugin == nil || pinned.Plugin.Meta.Key != expected {
+		return nil, nil
+	}
+	channelTypes := make([]int, 0, len(pinned.Plugin.Meta.ChannelTypes))
+	for _, channelType := range pinned.Plugin.Meta.ChannelTypes {
+		if channelType == 0 || channelType == constant.ChannelTypeTaskPlugin {
+			continue
+		}
+		channelTypes = append(channelTypes, channelType)
+	}
+	return channelTypes, []string{expected}
+}
+
+func GetChannelConstraints(c *gin.Context) *dto.ChannelConstraints {
+	if c == nil {
+		return &dto.ChannelConstraints{}
+	}
+	if existing, ok := common.GetContextKeyType[*dto.ChannelConstraints](c, constant.ContextKeyChannelConstraints); ok && existing != nil {
+		return existing
+	}
+	constraints := &dto.ChannelConstraints{}
+	common.SetContextKey(c, constant.ContextKeyChannelConstraints, constraints)
+	return constraints
 }

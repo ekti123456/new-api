@@ -6,10 +6,12 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
+	"slices"
 	"time"
 )
 
@@ -61,6 +63,14 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		})
 	}
 
+	RecordRelayErrorLog(c, channelError.ChannelId, err, nil)
+}
+
+// RecordRelayErrorLog records a failed request without changing a channel's health.
+func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, info *relaycommon.RelayInfo) {
+	if err == nil {
+		return
+	}
 	if constant.ErrorLogEnabled && types.IsRecordErrorLog(err) {
 		// 保存错误日志到mysql中
 		userId := c.GetInt("id")
@@ -68,7 +78,7 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		modelName := c.GetString("original_model")
 		tokenId := c.GetInt("token_id")
 		userGroup := c.GetString("group")
-		channelId := c.GetInt("channel_id")
+
 		other := make(map[string]interface{})
 		if c.Request != nil && c.Request.URL != nil {
 			other["request_path"] = c.Request.URL.Path
@@ -92,6 +102,12 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		AppendChannelAffinityAdminInfo(c, adminInfo)
 		if diagnostic, ok := common.GetUpstreamTransportError(c, channelId); ok && err.GetErrorCode() == types.ErrorCodeDoRequestFailed {
 			adminInfo["upstream_error"] = diagnostic
+		}
+		if info != nil && len(info.RequestPluginSteps) > 0 {
+			adminInfo["request_plugins"] = info.RequestPluginSteps
+		}
+		if info != nil && len(info.RequestPluginRecord) > 0 {
+			other["request_plugins"] = relaycommon.CapRequestPluginRecord(slices.Clone(info.RequestPluginRecord))
 		}
 		other["admin_info"] = adminInfo
 		startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)

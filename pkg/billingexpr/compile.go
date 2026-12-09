@@ -3,6 +3,7 @@ package billingexpr
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 
@@ -27,9 +28,10 @@ func ParseExprVersion(exprStr string) (version int, body string) {
 }
 
 type cachedEntry struct {
-	prog     *vm.Program
-	usedVars map[string]bool
-	version  int
+	usedUsageKeys map[string]bool
+	prog          *vm.Program
+	usedVars      map[string]bool
+	version       int
 }
 
 var (
@@ -53,6 +55,7 @@ var compileEnvPrototypeV1 = map[string]interface{}{
 	"tier":                   func(string, float64) float64 { return 0 },
 	requestRuleTraceFunction: func(string, bool) bool { return false },
 	"header":                 func(string) string { return "" },
+	"u":                      func(string) any { return nil },
 	"param":                  func(string) interface{} { return nil },
 	"has":                    func(interface{}, string) bool { return false },
 	"hour":                   func(string) int { return 0 },
@@ -107,7 +110,7 @@ func compileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
 	if len(cache) >= maxCacheSize {
 		cache = make(map[string]*cachedEntry, 64)
 	}
-	cache[hash] = &cachedEntry{prog: prog, usedVars: vars, version: version}
+	cache[hash] = &cachedEntry{prog: prog, usedVars: vars, usedUsageKeys: extractUsedUsageKeys(prog), version: version}
 	cacheMu.Unlock()
 
 	return prog, nil
@@ -175,4 +178,61 @@ func InvalidateCache() {
 	cacheMu.Lock()
 	cache = make(map[string]*cachedEntry, 64)
 	cacheMu.Unlock()
+}
+
+// UsesChatQuantities reports whether an expression reads a chat request
+// quantity, including in branches the current request would not evaluate.
+func UsesChatQuantities(exprStr string) bool {
+	usedVars := UsedVars(exprStr)
+	return slices.ContainsFunc(chatQuantityVars, func(name string) bool { return usedVars[name] })
+}
+
+// UsedUsageKeys returns literal keys referenced by u("...") calls. Calls with
+// dynamic arguments are intentionally omitted because they cannot be
+// validated statically.
+func UsedUsageKeys(exprStr string) map[string]bool {
+	if exprStr == "" {
+		return nil
+	}
+	hash := ExprHashString(exprStr)
+	cacheMu.RLock()
+	if entry, ok := cache[hash]; ok {
+		cacheMu.RUnlock()
+		return entry.usedUsageKeys
+	}
+	cacheMu.RUnlock()
+
+	if _, err := compileFromCacheByHash(exprStr, hash); err != nil {
+		return nil
+	}
+	cacheMu.RLock()
+	entry, ok := cache[hash]
+	cacheMu.RUnlock()
+	if ok {
+		return entry.usedUsageKeys
+	}
+	return nil
+}
+
+var chatQuantityVars = []string{"p", "c", "len", "cr", "cc", "cc1h", "cc12h", "img", "img_cr", "img_o", "ai", "ao", "image_count"}
+
+func extractUsedUsageKeys(prog *vm.Program) map[string]bool {
+	keys := make(map[string]bool)
+	ast.Find(prog.Node(), func(node ast.Node) bool {
+		call, ok := node.(*ast.CallNode)
+		if !ok || len(call.Arguments) != 1 {
+			return false
+		}
+		callee, ok := call.Callee.(*ast.IdentifierNode)
+		if !ok || callee.Value != "u" {
+			return false
+		}
+		literal, ok := call.Arguments[0].(*ast.StringNode)
+		if !ok {
+			return false
+		}
+		keys[strings.TrimSpace(literal.Value)] = true
+		return false
+	})
+	return keys
 }

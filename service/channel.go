@@ -2,7 +2,9 @@ package service
 
 import (
 	"fmt"
+	"github.com/QuantumNous/new-api/constant"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -28,6 +30,13 @@ func DisableChannel(channelError types.ChannelError, reason string) {
 	success := model.UpdateChannelStatus(channelError.ChannelId, channelError.UsingKey, common.ChannelStatusAutoDisabled, reason)
 	if success {
 		CloseUnavailableChannelWebSockets()
+		if channel, err := model.GetChannelById(channelError.ChannelId, true); err == nil && channel.Type == constant.ChannelTypeTaskPlugin {
+			if common.IsMasterNode {
+				scheduledPlugins.disabled(channel, channelError.UsingKey, time.Now())
+			} else {
+				model.BumpSyncTopic(model.SyncTopicChannels)
+			}
+		}
 		subject := fmt.Sprintf("通道「%s」（#%d）已被禁用", channelError.ChannelName, channelError.ChannelId)
 		content := fmt.Sprintf("通道「%s」（#%d）已被禁用，原因：%s", channelError.ChannelName, channelError.ChannelId, reason)
 		NotifyRootUser(formatNotifyType(channelError.ChannelId, common.ChannelStatusAutoDisabled), subject, content)

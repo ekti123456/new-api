@@ -83,6 +83,12 @@ func runProgram(prog *vm.Program, params TokenParams, request RequestInput) (flo
 		"header": func(key string) string {
 			return headers[strings.ToLower(strings.TrimSpace(key))]
 		},
+		"u": func(name string) any {
+			if request.Usage == nil {
+				return nil
+			}
+			return request.Usage[strings.TrimSpace(name)]
+		},
 		"param": func(path string) interface{} {
 			path = strings.TrimSpace(path)
 			if path == "" || len(request.Body) == 0 {

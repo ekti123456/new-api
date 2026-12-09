@@ -192,3 +192,34 @@ func IsNonBillableResponsesStatus(status []byte) bool {
 		return false
 	}
 }
+
+// SetBillableToolCount records an upstream-reported count for one tool-price
+// key, replacing whatever per-item counting produced for the same key. Zero
+// is a valid value: a vendor billing field that reports zero suppresses the
+// protocol items counted under that key. Negative counts are ignored.
+func (info *RelayInfo) SetBillableToolCount(name string, count int) {
+	if info == nil || name == "" {
+		return
+	}
+	if count < 0 {
+		common.SysError(fmt.Sprintf("billable tool count ignored: tool=%s count=%d", name, count))
+		return
+	}
+	info.ensureBuiltInTools()
+	if existing, ok := info.ResponsesUsageInfo.BuiltInTools[name]; ok && existing != nil {
+		existing.CallCount = count
+		return
+	}
+	info.ResponsesUsageInfo.BuiltInTools[name] = &BuildInToolInfo{ToolName: name, CallCount: count}
+}
+
+const MaxBillableToolCallCount = 10_000
+
+func (info *RelayInfo) ensureBuiltInTools() {
+	if info.ResponsesUsageInfo == nil {
+		info.ResponsesUsageInfo = &ResponsesUsageInfo{}
+	}
+	if info.ResponsesUsageInfo.BuiltInTools == nil {
+		info.ResponsesUsageInfo.BuiltInTools = make(map[string]*BuildInToolInfo)
+	}
+}

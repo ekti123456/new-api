@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/constant"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -390,6 +391,9 @@ type RecordConsumeLogParams struct {
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
+	if c != nil {
+		common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
+	}
 	if !common.LogConsumeEnabled {
 		return
 	}
@@ -511,13 +515,46 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 	}
 }
 
-func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string) (logs []*Log, total int64, err error) {
-	var tx *gorm.DB
+// Set when the PostgreSQL log connection is opened. PostgreSQL 16+ can
+// validate historical text before extracting fields, including malformed JSON.
+var postgresLogJSONPredicate bool
+
+// Failed streams retain their consumption row and quota. Include them in the
+// error view without creating a second accounting or audit record.
+func filterUsageLogType(tx *gorm.DB, logType int) *gorm.DB {
 	if logType == LogTypeUnknown {
-		tx = LOG_DB
-	} else {
-		tx = LOG_DB.Where("logs.type = ?", logType)
+		return tx
 	}
+	if logType != LogTypeError {
+		return tx.Where("logs.type = ?", logType)
+	}
+	field := func(path string) string {
+		switch common.LogDatabaseType() {
+		case common.DatabaseTypePostgreSQL:
+			value := "NULLIF(logs.other, '')"
+			if postgresLogJSONPredicate {
+				value = "CASE WHEN logs.other IS JSON OBJECT THEN logs.other END"
+			}
+			return "((" + value + ")::json #>> '{" + strings.ReplaceAll(path, ".", ",") + "}')"
+		case common.DatabaseTypeClickHouse:
+			return "JSONExtractString(logs.other, '" + strings.ReplaceAll(path, ".", "', '") + "')"
+		case common.DatabaseTypeMySQL:
+			return "JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(logs.other), logs.other, '{}'), '$." + path + "'))"
+		default:
+			return "json_extract(CASE WHEN json_valid(logs.other) THEN logs.other ELSE '{}' END, '$." + path + "')"
+		}
+	}
+	terminal := field("stream_status.delivery.terminal_event")
+	status := field("stream_status.status")
+	reason := field("stream_status.end_reason")
+	return tx.Where("(logs.type = ? OR (logs.type = ? AND logs.is_stream = ? AND ("+
+		terminal+" IN ('error','response.failed') OR ("+status+" = 'error' AND "+
+		reason+" IN ('eof','scanner_error','timeout','panic') AND COALESCE("+terminal+", '') = ''))))",
+		LogTypeError, LogTypeConsume, true)
+}
+
+func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string) (logs []*Log, total int64, err error) {
+	tx := filterUsageLogType(LOG_DB, logType)
 
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", modelName); err != nil {
 		return nil, 0, err
@@ -608,12 +645,7 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 const logSearchCountLimit = 10000
 
 func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, upstreamRequestId string) (logs []*Log, total int64, err error) {
-	var tx *gorm.DB
-	if logType == LogTypeUnknown {
-		tx = LOG_DB.Where("logs.user_id = ?", userId)
-	} else {
-		tx = LOG_DB.Where("logs.user_id = ? and logs.type = ?", userId, logType)
-	}
+	tx := filterUsageLogType(LOG_DB.Where("logs.user_id = ?", userId), logType)
 
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", modelName); err != nil {
 		return nil, 0, err

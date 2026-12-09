@@ -88,14 +88,15 @@ const (
 )
 
 type NewAPIError struct {
-	Err            error
-	RelayError     any
-	skipRetry      bool
-	recordErrorLog *bool
-	errorType      ErrorType
-	errorCode      ErrorCode
-	StatusCode     int
-	Metadata       json.RawMessage
+	pluginReasonCode string
+	Err              error
+	RelayError       any
+	skipRetry        bool
+	recordErrorLog   *bool
+	errorType        ErrorType
+	errorCode        ErrorCode
+	StatusCode       int
+	Metadata         json.RawMessage
 }
 
 // Unwrap enables errors.Is / errors.As to work with NewAPIError by exposing the underlying error.
@@ -145,6 +146,32 @@ func (e *NewAPIError) ErrorWithStatusCode() string {
 	return fmt.Sprintf("status_code=%d, %s", e.StatusCode, msg)
 }
 
+// WithPluginReasonCode preserves a plugin's bounded, public policy code while
+// still masking the free-form rejection message and all upstream details.
+func WithPluginReasonCode(code string) NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		if len(code) == 0 || len(code) > 64 {
+			return
+		}
+		for _, r := range code {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+				return
+			}
+		}
+		e.pluginReasonCode = code
+	}
+}
+
+func (e *NewAPIError) maskPluginErrorMessage(message string) string {
+	if e.pluginReasonCode != "" {
+		marker := " (code: " + e.pluginReasonCode + ")"
+		if index := strings.LastIndex(message, marker); index >= 0 {
+			return kitutil.MaskSensitiveInfo(message[:index]) + marker + kitutil.MaskSensitiveInfo(message[index+len(marker):])
+		}
+	}
+	return kitutil.MaskSensitiveInfo(message)
+}
+
 func (e *NewAPIError) MaskSensitiveError() string {
 	if e == nil {
 		return ""
@@ -156,7 +183,7 @@ func (e *NewAPIError) MaskSensitiveError() string {
 	if e.errorCode == ErrorCodeCountTokenFailed {
 		return errStr
 	}
-	return kitutil.MaskSensitiveInfo(errStr)
+	return e.maskPluginErrorMessage(errStr)
 }
 
 func (e *NewAPIError) MaskSensitiveErrorWithStatusCode() string {
@@ -202,7 +229,7 @@ func (e *NewAPIError) ToOpenAIError() OpenAIError {
 		}
 	}
 	if e.errorCode != ErrorCodeCountTokenFailed {
-		result.Message = kitutil.MaskSensitiveInfo(result.Message)
+		result.Message = e.maskPluginErrorMessage(result.Message)
 	}
 	if result.Message == "" {
 		result.Message = string(e.errorType)
@@ -231,7 +258,7 @@ func (e *NewAPIError) ToClaudeError() ClaudeError {
 		}
 	}
 	if e.errorCode != ErrorCodeCountTokenFailed {
-		result.Message = kitutil.MaskSensitiveInfo(result.Message)
+		result.Message = e.maskPluginErrorMessage(result.Message)
 	}
 	if result.Message == "" {
 		result.Message = string(e.errorType)
@@ -415,3 +442,9 @@ func IsRecordErrorLog(e *NewAPIError) bool {
 	}
 	return *e.recordErrorLog
 }
+
+const ErrorCodeRequestPluginFailed ErrorCode = "request_plugin_failed"
+
+const ErrorCodeRequestRejected ErrorCode = "request_rejected"
+
+const ErrorCodeResponseRejected ErrorCode = "response_rejected"

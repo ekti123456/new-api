@@ -342,3 +342,19 @@ const (
 	MsgCustomOAuthBindingNotFound   = "custom_oauth.binding_not_found"
 	MsgCustomOAuthProviderIdInvalid = "custom_oauth.provider_id_field_invalid"
 )
+
+const MsgChannelNotifyEnabledSubject = "channel.notify_enabled_subject"
+
+const MsgChannelNotifyEnabledContent = "channel.notify_enabled_content"
+
+const MsgChannelNotifyDisabledSubject = "channel.notify_disabled_subject"
+
+const MsgChannelNotifyDisabledContent = "channel.notify_disabled_content"
+
+const MsgChannelNotifyScheduledSubject = "channel.notify_scheduled_subject"
+
+const MsgRelayRequestRejected = "relay.request_rejected"
+
+const MsgRelayRequestPluginFailed = "relay.request_plugin_failed"
+
+const MsgRelayResponseRejected = "relay.response_rejected"

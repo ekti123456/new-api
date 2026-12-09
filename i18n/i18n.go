@@ -229,3 +229,46 @@ func IsSupported(lang string) bool {
 	}
 	return false
 }
+
+// StatedLang returns the language the reader of a request stated, or "" when
+// there is none. It checks multiple sources in priority order:
+// 1. User settings (ContextKeyUserSetting) - if already loaded (e.g., by TokenAuth)
+// 2. Lazy load user language from cache/DB using user ID, when step 1 found no settings
+// 3. Language set by middleware (ContextKeyLanguage) - from Accept-Language header
+// 4. The Accept-Language header
+func StatedLang(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+
+	userSetting, settingLoaded := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)
+	if settingLoaded && userSetting.Language != "" {
+		normalized := normalizeLang(userSetting.Language)
+		if IsSupported(normalized) {
+			return normalized
+		}
+	}
+
+	if !settingLoaded && userLangLoaderFunc != nil {
+		if userId, exists := c.Get("id"); exists {
+			if uid, ok := userId.(int); ok && uid > 0 {
+				lang := userLangLoaderFunc(uid)
+				if lang != "" {
+					normalized := normalizeLang(lang)
+					if IsSupported(normalized) {
+						return normalized
+					}
+				}
+			}
+		}
+	}
+
+	if lang := c.GetString(string(constant.ContextKeyLanguage)); lang != "" {
+		normalized := normalizeLang(lang)
+		if IsSupported(normalized) {
+			return normalized
+		}
+	}
+
+	return ParseAcceptLanguage(c.GetHeader("Accept-Language"))
+}

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -351,14 +353,15 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	}
 	// 在 SetupRequestHeader 之后应用 Header Override，确保用户设置优先级最高
 	// 这样可以覆盖默认的 Authorization header 设置
-	headerOverride, err := processHeaderOverride(info, c)
-	if err != nil {
+	if err := ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
-	applyHeaderOverrideToRequest(req, headerOverride)
 	applyStableConversationHeaders(c, req)
 	if err := applyNewAPIPolicyHeaders(c, req, info, requestBody); err != nil {
 		return nil, fmt.Errorf("apply Codex2API policy headers failed: %w", err)
+	}
+	if err := signPluginRequest(a, c, info, req); err != nil {
+		return nil, err
 	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
@@ -393,13 +396,14 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	}
 	// 在 SetupRequestHeader 之后应用 Header Override，确保用户设置优先级最高
 	// 这样可以覆盖默认的 Authorization header 设置
-	headerOverride, err := processHeaderOverride(info, c)
-	if err != nil {
+	if err := ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
-	applyHeaderOverrideToRequest(req, headerOverride)
 	if err := applyNewAPIPolicyHeaders(c, req, info, requestBody); err != nil {
 		return nil, fmt.Errorf("apply Codex2API policy headers failed: %w", err)
+	}
+	if err := signPluginRequest(a, c, info, req); err != nil {
+		return nil, err
 	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
@@ -419,6 +423,13 @@ func DialResponsesWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, h
 }
 
 func dialChannelWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, handshakeTimeout time.Duration) (*websocket.Conn, error) {
+	if preparer, ok := a.(interface {
+		PrepareWebSocket(*gin.Context, *common.RelayInfo) error
+	}); ok {
+		if err := preparer.PrepareWebSocket(c, info); err != nil {
+			return nil, err
+		}
+	}
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
@@ -456,6 +467,16 @@ func dialChannelWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, han
 		websocketURL = "wss://" + strings.TrimPrefix(websocketURL, "https://")
 	} else if strings.HasPrefix(websocketURL, "http://") {
 		websocketURL = "ws://" + strings.TrimPrefix(websocketURL, "http://")
+	}
+	if signer, ok := a.(RequestSigner); ok {
+		target, err := url.Parse(websocketURL)
+		if err != nil {
+			return nil, err
+		}
+		if err = signer.SignUpstreamRequest(c, info, http.MethodGet, target, targetHeader); err != nil {
+			return nil, err
+		}
+		websocketURL = target.String()
 	}
 	configuredProxy := ""
 	if info.ChannelMeta != nil {
@@ -651,27 +672,88 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	return resp, nil
 }
 
-func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
+func DoTaskApiRequest(a interface {
+	BuildRequestURL(*common.RelayInfo) (string, error)
+	BuildRequestHeader(*gin.Context, *http.Request, *common.RelayInfo) error
+}, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
 	fullRequestURL, err := a.BuildRequestURL(info)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
+	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
 	applyUpstreamContentLength(req, info)
-	req.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(requestBody), nil
-	}
 
 	err = a.BuildRequestHeader(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
+	}
+	if err := ApplyHeaderOverride(info, c, req); err != nil {
+		return nil, err
+	}
+	if err := signPluginRequest(a, c, info, req); err != nil {
+		return nil, err
 	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
 	return resp, nil
+}
+
+// ApplyHeaderOverride applies the request plugins' header changes, then the
+// channel overrides, after the adaptor's headers. Without a client request,
+// only static values and {api_key} are resolved.
+func ApplyHeaderOverride(info *common.RelayInfo, c *gin.Context, req *http.Request) error {
+	headers, err := processHeaderOverride(info, c)
+	if err != nil {
+		return err
+	}
+	if info == nil || req == nil || len(info.RequestPluginHeaders) == 0 {
+		applyHeaderOverrideToRequest(req, headers)
+		return nil
+	}
+
+	pluginValues := map[string][]string{}
+	for _, effect := range info.RequestPluginHeaders {
+		for _, name := range effect.Remove {
+			name = strings.TrimSpace(name)
+			if info.ApiKey == "" || !strings.Contains(req.Header.Get(name), info.ApiKey) {
+				req.Header.Del(name)
+			}
+			pluginValues[strings.ToLower(name)] = nil
+		}
+		for name, value := range effect.Set {
+			name = strings.TrimSpace(name)
+			if info.ApiKey == "" || !strings.Contains(req.Header.Get(name), info.ApiKey) {
+				req.Header.Set(name, value)
+			}
+			pluginValues[strings.ToLower(name)] = nil
+		}
+	}
+	for name := range pluginValues {
+		pluginValues[name] = req.Header.Values(name)
+	}
+	applyHeaderOverrideToRequest(req, headers)
+	var replaced []string
+	for name, values := range pluginValues {
+		if !slices.Equal(values, req.Header.Values(name)) {
+			replaced = append(replaced, name)
+		}
+	}
+	info.MarkRequestPluginHeaderOverrides(replaced)
+	return nil
+}
+
+type RequestSigner interface {
+	SignUpstreamRequest(c *gin.Context, info *common.RelayInfo, method string, target *url.URL, header http.Header) error
+}
+
+func signPluginRequest(a any, c *gin.Context, info *common.RelayInfo, req *http.Request) error {
+	if signer, ok := a.(RequestSigner); ok {
+		return signer.SignUpstreamRequest(c, info, req.Method, req.URL, req.Header)
+	}
+	return nil
 }

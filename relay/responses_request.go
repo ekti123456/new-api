@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"io"
 	"maps"
 	"net/http"
@@ -93,6 +94,9 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		if err != nil {
 			return nil, nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 		}
+		if pluginErr := requestplugin.PassThrough(c, info, storage); pluginErr != nil {
+			return nil, nil, nil, pluginErr
+		}
 		body := common.ReaderOnly(storage)
 		return adaptor, body, io.NopCloser(body), nil
 	}
@@ -110,11 +114,9 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	if err != nil {
 		return nil, nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
-	if len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-		if err != nil {
-			return nil, nil, nil, newAPIErrorFromParamOverride(err)
-		}
+	jsonData, pluginErr := applyRelayRequestOverrides(c, info, jsonData)
+	if pluginErr != nil {
+		return nil, nil, nil, pluginErr
 	}
 
 	logger.LogDebug(c, "requestBody: %s", jsonData)

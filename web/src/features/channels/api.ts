@@ -16,9 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type {
+  RequestPluginConfigSchema,
+  RequestPluginSample,
+} from '@/features/task-plugins/types'
 import { getGroups as getUserGroups } from '@/features/users/api'
 import { api, type ApiRequestConfig } from '@/lib/api'
+import type { LocalizedTextValue } from '@/lib/localized-text'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
+import type {
+  PluginCredentialSummary,
+  PluginLoginStep,
+  PluginLoginInput,
+} from './lib/plugin-login'
 import type {
   AddChannelRequest,
   BatchDeleteParams,
@@ -645,4 +656,130 @@ export async function getPrefillGroups(
 }> {
   const res = await api.get('/api/prefill_group', { params: { type } })
   return res.data
+}
+
+export async function getTaskPluginOptions(): Promise<TaskPluginOption[]> {
+  const response = await api.get<{
+    success: boolean
+    data: TaskPluginOption[]
+  }>('/api/task_plugin_options')
+  return (requireServerSuccess(response.data).data ?? []).filter(
+    (option) => option.task !== false || option.provider === true
+  )
+}
+
+export type TaskPluginOption = {
+  sortPriority?: number
+  website?: string
+  key: string
+  name: string
+  /** The name in other languages; `name` is the fallback. */
+  name_i18n?: LocalizedTextValue | null
+  description?: Record<string, string> | null
+  icon?: string
+  hasIcon?: boolean
+  baseUrl?: string
+  models: string[]
+  channelTypes?: number[] | null
+  upstreams?: string[] | null
+  /** The plugin can submit tasks. */
+  task?: boolean
+  /** The plugin serves relay routes. */
+  provider?: boolean
+  /** The plugin logs in to get its credentials; task-only plugins can too. */
+  login?: boolean
+  refresh?: boolean
+  /** The plugin processes requests; a plugin with only this part has no channel. */
+  transform?: boolean
+  /** A failure of the plugin is skipped instead of refusing the request. */
+  optional?: boolean
+  /** The request processing stages the plugin runs at. */
+  transform_hooks?: string[] | null
+  /** The models and channel types the plugin is made for, if it names them. */
+  scope?: { models?: string[] | null; channelTypes?: number[] | null } | null
+  configSchema?: RequestPluginConfigSchema
+  /** Requests the plugin offers for trying it out. */
+  samples?: RequestPluginSample[] | null
+  /** The settings a channel of the plugin takes, kept in its settings. */
+  channelConfig?: RequestPluginConfigSchema | null
+  /** The format of a channel key line, shown on the key field. */
+  keyHint?: LocalizedTextValue | null
+  /** The plugin checks typed-in keys when the channel is saved. */
+  checkKey?: boolean
+  /** The plugin can query the channel balance. */
+  balance?: boolean
+  /** The client paths of the plugin's relay routes. */
+  relayPaths?: string[] | null
+  /** The relay routes a channel of the plugin can switch on or off. */
+  relayRoutes?: PluginRelayRoute[] | null
+  /** A channel of the plugin can serve the Responses WebSocket. */
+  responsesWebsocket?: boolean
+}
+
+export type PluginRelayRoute = {
+  /** Its name in the channel's plugin_routes. */
+  key: string
+  incoming_path: string
+  upstream_path: string
+  converter?: string
+  models?: string[] | null
+  /** Whether a channel that has not switched it serves it. */
+  default_enabled: boolean
+}
+
+export async function getPluginCredentials(
+  channelId: number
+): Promise<PluginCredentialSummary[]> {
+  const res = await api.get<{
+    success: boolean
+    data: { items: PluginCredentialSummary[] | null }
+  }>(`/api/channel/${channelId}/plugin_credentials`, channelActionConfig())
+  return requireServerSuccess(res.data).data.items ?? []
+}
+
+export async function submitPluginLoginCallback(
+  plugin: string,
+  params: Record<string, string>
+): Promise<{ channel_id: number; step: PluginLoginStep }> {
+  const res = await api.post<{
+    success: boolean
+    data: { channel_id: number; step: PluginLoginStep }
+  }>(
+    '/api/channel/plugin_login/callback',
+    { plugin, params },
+    channelActionConfig()
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function continuePluginLogin(
+  channelId: number,
+  flow: string,
+  input: PluginLoginInput
+): Promise<PluginLoginStep> {
+  const res = await api.post<{
+    success: boolean
+    data: { step: PluginLoginStep }
+  }>(
+    `/api/channel/${channelId}/plugin_login/continue`,
+    { flow, input },
+    channelActionConfig()
+  )
+  return requireServerSuccess(res.data).data.step
+}
+
+export async function startPluginLogin(
+  channelId: number,
+  keyIndex: number | null,
+  add = false
+): Promise<{ flow: string; step: PluginLoginStep }> {
+  const res = await api.post<{
+    success: boolean
+    data: { flow: string; step: PluginLoginStep }
+  }>(
+    `/api/channel/${channelId}/plugin_login`,
+    add ? { add: true } : { key_index: keyIndex },
+    channelActionConfig()
+  )
+  return requireServerSuccess(res.data).data
 }

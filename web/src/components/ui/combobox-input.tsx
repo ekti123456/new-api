@@ -30,6 +30,7 @@ export type ComboboxInputOption = {
 }
 
 interface ComboboxInputProps {
+  'aria-label'?: string
   options: ComboboxInputOption[]
   value?: string
   onValueChange: (value: string) => void
@@ -43,6 +44,7 @@ interface ComboboxInputProps {
 }
 
 export function ComboboxInput({
+  'aria-label': ariaLabel,
   options,
   value = '',
   onValueChange,
@@ -171,6 +173,7 @@ export function ComboboxInput({
         aria-haspopup='listbox'
         aria-autocomplete='list'
         autoComplete='off'
+        aria-label={ariaLabel}
         disabled={disabled}
         placeholder={placeholder}
         value={displayValue}

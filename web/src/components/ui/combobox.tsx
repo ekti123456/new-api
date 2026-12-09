@@ -39,6 +39,8 @@ import {
 import { cn } from '@/lib/utils'
 
 type LegacyComboboxProps = {
+  disabled?: boolean
+  'aria-label'?: string
   options: ComboboxInputOption[]
   value?: string
   onValueChange?: (value: string | null) => void
@@ -63,6 +65,8 @@ function Combobox(
   if ('options' in props) {
     return (
       <LegacyComboboxInput
+        disabled={props.disabled}
+        aria-label={props['aria-label']}
         id={props.id}
         options={props.options}
         value={props.value ?? ''}

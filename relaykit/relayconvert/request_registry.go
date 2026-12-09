@@ -64,11 +64,14 @@ var (
 )
 
 const (
-	requestConverterClaudeToGemini    = "claude_messages_to_gemini_generate_content"
-	requestConverterClaudeToResponses = "claude_messages_to_openai_responses"
-	requestConverterGeminiToClaude    = "gemini_generate_content_to_claude_messages"
-	requestConverterGeminiToResponses = "gemini_generate_content_to_openai_responses"
-	requestConverterResponsesToClaude = "openai_responses_to_claude_messages"
+	ConverterClaudeMessagesToOpenAIResponses = requestConverterClaudeToResponses
+	ConverterGeminiContentToOpenAIResponses  = requestConverterGeminiToResponses
+	ConverterOpenAIResponsesToClaudeMessages = requestConverterResponsesToClaude
+	requestConverterClaudeToGemini           = "claude_messages_to_gemini_generate_content"
+	requestConverterClaudeToResponses        = "claude_messages_to_openai_responses"
+	requestConverterGeminiToClaude           = "gemini_generate_content_to_claude_messages"
+	requestConverterGeminiToResponses        = "gemini_generate_content_to_openai_responses"
+	requestConverterResponsesToClaude        = "openai_responses_to_claude_messages"
 )
 
 const (

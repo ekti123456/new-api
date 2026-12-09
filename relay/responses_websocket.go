@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"io"
 	"log"
 	"net/http"
@@ -49,6 +50,7 @@ type responsesWSCreateEvent struct {
 }
 
 type responsesWSCreateRequest struct {
+	EventID  string
 	Request  dto.OpenAIResponsesRequest
 	Body     []byte
 	Generate json.RawMessage
@@ -259,8 +261,18 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	modelName := create.Request.Model
 	started := time.Now()
 	var info *relaycommon.RelayInfo
+	var ingressRecord []relaycommon.RequestPluginRecord
+	var ingressSteps []relaycommon.RequestPluginStep
+	var socketErr *types.NewAPIError
 	billingPrepared := false
 	var finishWindowBilling func(bool)
+	defer func() {
+		err := apiErr
+		if err == nil {
+			err = socketErr
+		}
+		requestplugin.Report(c, types.RelayFormatOpenAIResponses, info, ingressRecord, err)
+	}()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket call panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -268,6 +280,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		}
 		if info == nil && modelName != "" {
 			info = relaycommon.GenRelayInfoResponses(c, &create.Request)
+			info.SetRequestPluginIngress(ingressSteps, ingressRecord)
 			info.OriginModelName, info.StartTime = modelName, started
 		}
 		if info != nil {
@@ -296,10 +309,20 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	if s.lockedModel != "" && modelName != s.lockedModel {
 		return newResponsesWSInvalidRequestError(fmt.Errorf("responses websocket connection is locked to model %q", s.lockedModel))
 	}
+	common.SetContextKey(c, appconstant.ContextKeyOriginalModel, modelName)
+	var changed bool
+	changed, ingressSteps, ingressRecord, apiErr = requestplugin.SocketIngress(c, types.RelayFormatOpenAIResponses)
+	if apiErr != nil {
+		return apiErr
+	}
+	if changed {
+		if apiErr = reloadResponsesWSCreate(c, &create); apiErr != nil {
+			return apiErr
+		}
+	}
 	if apiErr = checkResponsesWSModelAccess(c, modelName); apiErr != nil {
 		return apiErr
 	}
-	common.SetContextKey(c, appconstant.ContextKeyOriginalModel, modelName)
 	common.SetContextKey(c, appconstant.ContextKeyRequestStartTime, time.Now())
 
 	if s.lockedChannelID != 0 {
@@ -308,6 +331,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		}
 		c.Set("use_channel", []string{fmt.Sprint(s.lockedChannelID)})
 		info = relaycommon.GenRelayInfoResponses(c, &create.Request)
+		info.SetRequestPluginIngress(ingressSteps, ingressRecord)
 		info.IsStream = true
 		common.SetContextKey(c, appconstant.ContextKeyIsStream, true)
 		finishWindowBilling, apiErr = prepareResponsesWSWindow(c, info)
@@ -341,6 +365,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			c.Set("use_channel", append(used, fmt.Sprint(channel.Id)))
 			if info == nil {
 				info = relaycommon.GenRelayInfoResponses(c, &create.Request)
+				info.SetRequestPluginIngress(ingressSteps, ingressRecord)
 				info.IsStream = true
 				common.SetContextKey(c, appconstant.ContextKeyIsStream, true)
 				finishWindowBilling, apiErr = prepareResponsesWSWindow(c, info)
@@ -440,6 +465,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	s.lockedPolicy.Bind(c)
 	policyTerminated := false
 	defer func() { state.closeAfter = state.closeAfter || policyTerminated }()
+	socket := requestplugin.ResponsesSocket(c, info, func(body []byte) {
+		if err := s.writeClient(websocket.TextMessage, body); err != nil {
+			s.shutdown()
+		}
+	})
+	if socket != nil {
+		defer func() { socket.Finish(); socketErr = socket.Stopped() }()
+	}
 	accumulator := service.NewResponsesUsageAccumulator(info)
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	c.Set("responses_stream_status", info.StreamStatus)
@@ -456,6 +489,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	var pendingControl []byte
 	var sentControl []byte
 	var responseID string
+	cancelSent := false
 	for {
 		select {
 		case incoming := <-state.inbox:
@@ -547,11 +581,24 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					s.lastResponseID = event.Response.ID
 				}
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+				if socket != nil {
+					if body := socket.Terminal(incoming.body); body != nil {
+						incoming.body = body
+					}
+					if stop := socket.Stopped(); stop != nil {
+						body, err := buildResponsesWSErrorPayload(create.EventID, create.StreamID, stop)
+						if err == nil {
+							incoming.body = body
+						}
+					}
+				}
 				s.publishTerminal(state, info, incoming)
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
 			}
-			if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+			if socket != nil && incoming.kind == websocket.TextMessage {
+				socket.Event(incoming.body)
+			} else if err := s.writeClient(incoming.kind, incoming.body); err != nil {
 				s.shutdown()
 			}
 			if accepted && pendingControl != nil {
@@ -560,6 +607,21 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				sentControl = pendingControl
 				pendingControl = nil
+			}
+			if socket != nil && socket.Stopped() != nil && !cancelSent && sentControl == nil {
+				cancelSent = true
+				cancel := map[string]string{"type": "response.cancel", "event_id": "evt_" + common.GetUUID()}
+				if responseID != "" {
+					cancel["response_id"] = responseID
+				}
+				if create.StreamID != "" {
+					cancel["stream_id"] = create.StreamID
+				}
+				body, _ := common.Marshal(cancel)
+				if err := s.writeTarget(websocket.TextMessage, body); err != nil {
+					s.shutdown()
+				}
+				sentControl = body
 			}
 		case control := <-state.controls:
 			if pendingControl != nil || sentControl != nil {
@@ -1085,4 +1147,31 @@ func prepareResponsesWSWindow(c *gin.Context, info *relaycommon.RelayInfo) (func
 		return finish, types.NewErrorWithStatusCode(err, "session_creation_limit_exceeded", http.StatusBadRequest, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 	}
 	return finish, types.NewErrorWithStatusCode(err, "window_service_unavailable", http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+}
+
+// reloadResponsesWSCreate decodes a create body the request plugins' ingress
+// changed, with the checks the first decode applied.
+func reloadResponsesWSCreate(c *gin.Context, create *responsesWSCreateRequest) *types.NewAPIError {
+	storage, err := common.GetBodyStorage(c)
+	var body []byte
+	if err == nil {
+		body, err = storage.Bytes()
+	}
+	var request dto.OpenAIResponsesRequest
+	if err == nil {
+		err = common.Unmarshal(body, &request)
+	}
+	if err == nil && helper.ExceedsMaxTokensLimit(request.MaxOutputTokens) {
+		err = errors.New("max_output_tokens is invalid")
+	}
+	if err != nil {
+		return newResponsesWSInvalidRequestError(err)
+	}
+	if request.Model != create.Request.Model {
+		return newResponsesWSInvalidRequestError(errors.New("a request plugin cannot change the selected model"))
+	}
+	request.Stream = nil
+	request.StreamOptions = nil
+	create.Request = request
+	return nil
 }

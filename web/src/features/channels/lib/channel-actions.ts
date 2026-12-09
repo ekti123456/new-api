@@ -48,6 +48,8 @@ import type { ChannelTestResponse, CopyChannelParams } from '../types'
 // ============================================================================
 
 export const channelsQueryKeys = {
+  pluginCredentials: (id: number) =>
+    ['channels', 'plugin-credentials', id] as const,
   all: ['channels'] as const,
   lists: () => [...channelsQueryKeys.all, 'list'] as const,
   list: (params: Record<string, unknown>) =>

@@ -1,6 +1,7 @@
 package dto
 
 type UserSetting struct {
+	ChannelNotifyEnabled             *bool   `json:"channel_notify_enabled,omitempty"`
 	WindowExpansionEnabled           bool    `json:"window_expansion_enabled,omitempty"`
 	WindowExpansionAcceptedRatio     float64 `json:"window_expansion_accepted_ratio,omitempty"`
 	WindowExpansionJoined            bool    `json:"window_expansion_joined,omitempty"`

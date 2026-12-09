@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
+
 const serverErrorMessageKeys = {
   AUTH_IP_BLOCKED:
     'Access from this IP is restricted. Contact an administrator to review the IP ban.',
@@ -59,4 +61,113 @@ export function getServerErrorMessageKey(value: unknown): string | null {
       payload.code as keyof typeof serverErrorMessageKeys
     ] ?? null
   )
+}
+
+export function requireServerSuccess<T>(response: T): T {
+  if (isRecord(response) && response.success === false) {
+    throw createServerError(response)
+  }
+  return response
+}
+
+export function createServerError(value: unknown, fallback?: string): Error {
+  return new Error(getServerErrorMessage(value, fallback ?? ''), {
+    cause: value,
+  })
+}
+
+export function getServerErrorMessage(
+  value: unknown,
+  fallback?: string
+): string {
+  const sources = getServerErrorSources(value)
+  // AuthOperationError deliberately hides internal server details. Never unwrap
+  // its cause for presentation, even when a caller wraps it in another Error.
+  const safe = sources.find((source) => source[safeServerErrorMessage])
+  if (safe) {
+    return i18next.t(
+      getServerErrorMessageKey(safe) ||
+        messageText(safe.message) ||
+        fallback ||
+        'Something went wrong!'
+    )
+  }
+  const key = getServerErrorMessageKey(value)
+  if (key) return i18next.t(key)
+  for (const source of sources) {
+    if (
+      source instanceof Error ||
+      source.isAxiosError ||
+      isRecord(source.response)
+    ) {
+      continue
+    }
+    const detail = isRecord(source.error)
+      ? messageText(source.error.message)
+      : messageText(source.error)
+    const message =
+      getServerMessage(source) || detail || messageText(source.title)
+    if (message) return message
+  }
+  const status = getServerErrorStatus(value)
+  if (status === 304) return i18next.t('Content not modified!')
+  if (status === 204) return i18next.t('Content not found.')
+  for (const source of sources) {
+    const message = messageText(source.message)
+    if (message) return message
+  }
+  return messageText(value) || (fallback ?? i18next.t('Something went wrong!'))
+}
+
+export const safeServerErrorMessage = Symbol('safeServerErrorMessage')
+
+export function getServerErrorSources(
+  value: unknown
+): Record<string | symbol, unknown>[] {
+  const sources: Record<string | symbol, unknown>[] = []
+  const pending = [value]
+  const seen = new Set<object>()
+  for (let index = 0; index < pending.length; index++) {
+    const source = pending[index]
+    if (!isRecord(source) || seen.has(source)) continue
+    seen.add(source)
+    sources.push(source)
+    if (isRecord(source.response)) pending.push(source.response.data)
+    pending.push(source.cause, source.error)
+  }
+  return sources
+}
+
+export function getServerErrorStatus(value: unknown): number | undefined {
+  for (const source of getServerErrorSources(value)) {
+    const status = isRecord(source.response)
+      ? source.response.status
+      : source.status
+    if (typeof status === 'number') return status
+  }
+  return undefined
+}
+
+function messageText(value: unknown): string | undefined {
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    value.trim() === 'success'
+  ) {
+    return undefined
+  }
+  // A proxy's HTML error document is not an actionable API error message.
+  if (/^\s*(?:<!doctype|<html[\s>])/i.test(value)) return undefined
+  return value
+}
+
+export function getServerMessage(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined
+  if (typeof value.message_key === 'string' && value.message_key) {
+    return i18next.t(
+      value.message_key,
+      isRecord(value.message_params) ? value.message_params : undefined
+    )
+  }
+  return messageText(value.message)
 }

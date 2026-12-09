@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	host "github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"strings"
 
 	"github.com/QuantumNous/new-api/relay/common"
@@ -76,6 +78,60 @@ func ModelMappedHelper(c *gin.Context, info *common.RelayInfo, request dto.Reque
 	}
 	if request != nil {
 		request.SetModelName(info.UpstreamModelName)
+		effect, apiErr := requestplugin.Request(c, info, ModelModifierEffort(info.OriginModelName))
+		if apiErr != nil {
+			return apiErr
+		}
+		if effect != nil {
+			switch req := request.(type) {
+			case *dto.GeneralOpenAIRequest:
+				req.ReasoningEffort = effect.Effort
+			case *dto.OpenAIResponsesRequest:
+				if req.Reasoning == nil {
+					req.Reasoning = &dto.Reasoning{}
+				}
+				req.Reasoning.Effort = effect.Effort
+			case *dto.ClaudeRequest:
+				var cfg map[string]json.RawMessage
+				if len(req.OutputConfig) > 0 {
+					if err := host.Unmarshal(req.OutputConfig, &cfg); err != nil {
+						return err
+					}
+				}
+				if cfg == nil {
+					cfg = make(map[string]json.RawMessage)
+				}
+				if effect.Effort == "none" {
+					req.Thinking = &dto.Thinking{Type: "disabled"}
+					delete(cfg, "effort")
+				} else {
+					req.Thinking = &dto.Thinking{Type: "adaptive"}
+					value, err := host.Marshal(effect.Effort)
+					if err != nil {
+						return err
+					}
+					cfg["effort"] = value
+				}
+				encoded, err := host.Marshal(cfg)
+				if err != nil {
+					return err
+				}
+				req.OutputConfig = encoded
+			case *dto.GeminiChatRequest:
+				if req.GenerationConfig.ThinkingConfig == nil {
+					req.GenerationConfig.ThinkingConfig = &dto.GeminiThinkingConfig{}
+				}
+				cfg := req.GenerationConfig.ThinkingConfig
+				if effect.Effort == "none" {
+					zero := 0
+					cfg.ThinkingBudget = &zero
+					cfg.ThinkingLevel = ""
+				} else {
+					cfg.ThinkingBudget = nil
+					cfg.ThinkingLevel = effect.Effort
+				}
+			}
+		}
 	}
 	return nil
 }

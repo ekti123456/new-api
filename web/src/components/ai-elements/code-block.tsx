@@ -80,6 +80,7 @@ type CodeBlockEditorProps = Omit<
   onKeyDown?: (event: globalThis.KeyboardEvent) => void
   rows?: number
   title?: ReactNode
+  autoFocus?: boolean
   value: string
 }
 
@@ -577,6 +578,7 @@ export const CodeBlockEditor = ({
   rows = 8,
   title,
   value,
+  autoFocus = true,
   ...props
 }: CodeBlockEditorProps) => {
   return (
@@ -590,7 +592,7 @@ export const CodeBlockEditor = ({
     >
       <CodeMirrorCodeView
         ariaLabel={ariaLabel}
-        autoFocus
+        autoFocus={autoFocus}
         language={language}
         onChange={onChange}
         onKeyDown={onKeyDown}

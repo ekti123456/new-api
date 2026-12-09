@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -118,6 +119,12 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 
 	AppendChannelAffinityAdminInfo(ctx, adminInfo)
 
+	if len(relayInfo.RequestPluginSteps) > 0 {
+		adminInfo["request_plugins"] = relayInfo.RequestPluginSteps
+	}
+	if len(relayInfo.RequestPluginRecord) > 0 {
+		other["request_plugins"] = relaycommon.CapRequestPluginRecord(slices.Clone(relayInfo.RequestPluginRecord))
+	}
 	other["admin_info"] = adminInfo
 	appendRequestPath(ctx, relayInfo, other)
 	appendRequestConversionChain(relayInfo, other)

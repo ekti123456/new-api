@@ -21,13 +21,14 @@ const systemInstanceReportInterval = 30 * time.Second
 var systemInstanceReporterOnce sync.Once
 
 type SystemInstanceInfo struct {
-	SchemaVersion int                       `json:"schema_version"`
-	Node          common.NodeIdentity       `json:"node"`
-	Role          SystemInstanceRoleInfo    `json:"role"`
-	Runtime       SystemInstanceRuntimeInfo `json:"runtime"`
-	Host          SystemInstanceHostInfo    `json:"host"`
-	Resources     SystemInstanceResources   `json:"resources,omitempty"`
-	Extra         map[string]any            `json:"extra,omitempty"`
+	Sync          map[string]NodeSyncTopicState `json:"sync,omitempty"`
+	SchemaVersion int                           `json:"schema_version"`
+	Node          common.NodeIdentity           `json:"node"`
+	Role          SystemInstanceRoleInfo        `json:"role"`
+	Runtime       SystemInstanceRuntimeInfo     `json:"runtime"`
+	Host          SystemInstanceHostInfo        `json:"host"`
+	Resources     SystemInstanceResources       `json:"resources,omitempty"`
+	Extra         map[string]any                `json:"extra,omitempty"`
 }
 
 type SystemInstanceRoleInfo struct {
@@ -91,6 +92,7 @@ func ReportCurrentSystemInstance() error {
 	systemStatus := common.GetSystemStatus()
 	diskInfo := common.GetDiskSpaceInfo()
 	info := SystemInstanceInfo{
+		Sync:          NodeSyncStates(),
 		SchemaVersion: 1,
 		Node:          identity,
 		Role: SystemInstanceRoleInfo{

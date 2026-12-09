@@ -9,6 +9,8 @@ var CountToken bool
 var GetMediaToken bool
 var GetMediaTokenNotStream bool
 var UpdateTask bool
+var PluginMemoryLimitMB = 512
+
 var MaxRequestBodyMB int
 var AnonymousRequestBodyLimitKB int
 var AzureDefaultAPIVersion string
@@ -25,3 +27,13 @@ var TaskPricePatches []string
 // TrustedRedirectDomains is a list of trusted domains for redirect URL validation.
 // Domains support subdomain matching (e.g., "example.com" matches "sub.example.com").
 var TrustedRedirectDomains []string
+
+var TaskPluginProtocolTimeoutSeconds int
+
+var TaskPollMaxFailures = 20
+
+var TaskPluginProtocolTickMilliseconds int
+
+var TaskPluginProtocolTickJitterMilliseconds int
+
+var TaskPluginProtocolHeartbeatSeconds int

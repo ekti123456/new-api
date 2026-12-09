@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"log"
 	"net/http"
 	"os"
@@ -109,6 +110,17 @@ func main() {
 	model.GetPricing()
 
 	// 热更新配置
+	controller.SyncTaskPluginsOnce()
+	go controller.SyncTaskPlugins()
+	service.StartPluginCredentialRefreshTask()
+	service.RegisterSyncTopic(model.SyncTopicPlugins, controller.SyncTaskPluginsOnceContext)
+	service.RegisterSyncTopic(model.SyncTopicChannels, func(ctx context.Context) error {
+		if common.MemoryCacheEnabled {
+			model.InitChannelCache()
+		}
+		return service.ScanScheduledPlugins(ctx)
+	})
+	service.StartNodeSync()
 	go model.SyncOptions(common.SyncFrequency)
 
 	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
@@ -138,6 +150,8 @@ func main() {
 	// Wire task polling adaptor factory (breaks service -> relay import cycle).
 	// Must run before the system task runner starts: the async_task_poll handler
 	// calls service.RunTaskPollingOnce, which needs this factory set.
+	service.GetStoredTaskAdaptorFunc = func(task *model.Task) (service.TaskPollingAdaptor, error) { return relay.GetStoredTaskAdaptor(task) }
+	service.ReportTaskFunc = requestplugin.ReportTask
 	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {
 		a := relay.GetTaskAdaptor(platform)
 		if a == nil {

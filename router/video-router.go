@@ -27,7 +27,7 @@ func SetVideoRouter(router *gin.Engine) {
 	// openai compatible API video routes
 	// docs: https://platform.openai.com/docs/api-reference/videos/create
 	{
-		videoV1Router.POST("/videos", controller.RelayTask)
+		videoV1Router.POST("/videos", func(c *gin.Context) { controller.RelayTaskPluginEndpoint(c, controller.RelayTask) })
 		videoV1Router.GET("/videos/:task_id", controller.RelayTaskFetch)
 	}
 

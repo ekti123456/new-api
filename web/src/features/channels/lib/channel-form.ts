@@ -1,20 +1,3 @@
-import { z } from 'zod'
-
-import {
-  CHANNEL_TYPE_NEW_API,
-  CHANNEL_STATUS,
-  ERROR_MESSAGES,
-  MODEL_FETCHABLE_TYPES,
-} from '../constants'
-import type { Channel } from '../types'
-import {
-  CHANNEL_TYPE_ADVANCED_CUSTOM,
-  advancedCustomConfigUsesRelativeUpstreamPath,
-  hasValidAdvancedCustomModelListRoute,
-  parseAdvancedCustomConfig,
-  stringifyAdvancedCustomConfig,
-  validateAdvancedCustomConfig,
-} from './advanced-custom'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -33,6 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { z } from 'zod'
+
+import {
+  CHANNEL_TYPE_NEW_API,
+  CHANNEL_STATUS,
+  ERROR_MESSAGES,
+  MODEL_FETCHABLE_TYPES,
+} from '../constants'
+import type { Channel } from '../types'
+import {
+  CHANNEL_TYPE_ADVANCED_CUSTOM,
+  advancedCustomConfigUsesRelativeUpstreamPath,
+  hasValidAdvancedCustomModelListRoute,
+  parseAdvancedCustomConfig,
+  stringifyAdvancedCustomConfig,
+  validateAdvancedCustomConfig,
+} from './advanced-custom'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 // ============================================================================
@@ -261,6 +261,14 @@ export const channelFormSchema = z
     http_protocol: z.enum(['auto', 'http1']).optional(),
     http2_connection_shards: z.number().int().optional(),
     pass_through_body_enabled: z.boolean().optional(),
+    plugin_routes: z.record(z.string(), z.boolean()).optional(),
+    plugin_config_text: z
+      .string()
+      .optional()
+      .refine(isOptionalJsonObject, ERROR_MESSAGES.INVALID_JSON),
+    task_plugin_key: z.string().optional(),
+    task_extend_plugin_keys: z.array(z.string()).optional(),
+    request_plugins: z.array(z.string()).optional(),
     responses_websocket_enabled: z.boolean().optional(),
     system_prompt: z.string().optional(),
     system_prompt_override: z.boolean().optional(),
@@ -476,6 +484,9 @@ export function transformChannelToFormDefaults(
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
     http2_connection_shards: 1,
     pass_through_body_enabled: false,
+    task_plugin_key: '',
+    task_extend_plugin_keys: [] as string[],
+    request_plugins: [] as string[],
     responses_websocket_enabled: false,
     system_prompt: '',
     system_prompt_override: false,
@@ -495,6 +506,9 @@ export function transformChannelToFormDefaults(
         http_protocol: protocol,
         http2_connection_shards: protocol === HTTP_PROTOCOL_HTTP1 ? 1 : shards,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
+        task_plugin_key: parsed.task_plugin_key || '',
+        task_extend_plugin_keys: parsed.task_extend_plugin_keys ?? [],
+        request_plugins: parsed.request_plugins ?? [],
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
         system_prompt: parsed.system_prompt || '',
@@ -602,6 +616,24 @@ export function transformChannelToFormDefaults(
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
     upstream_model_update_ignored_models: upstreamModelUpdateIgnoredModels,
+    plugin_routes: (() => {
+      try {
+        return JSON.parse(channel.settings || '{}').plugin_routes ?? {}
+      } catch {
+        return {}
+      }
+    })(),
+    plugin_config_text: (() => {
+      try {
+        return JSON.stringify(
+          JSON.parse(channel.settings || '{}').plugin_config ?? {},
+          null,
+          2
+        )
+      } catch {
+        return '{}'
+      }
+    })(),
     advanced_custom: advancedCustom,
   }
 }
@@ -611,6 +643,17 @@ export function transformChannelToFormDefaults(
  */
 export function buildSettingJSON(formData: ChannelFormValues): string {
   const settingObj: Record<string, unknown> = {
+    task_plugin_key:
+      (formData.type === 61 || formData.type === 60) && formData.task_plugin_key
+        ? formData.task_plugin_key
+        : undefined,
+    task_extend_plugin_keys:
+      formData.type === 60 && formData.task_extend_plugin_keys?.length
+        ? formData.task_extend_plugin_keys
+        : undefined,
+    request_plugins: formData.request_plugins?.length
+      ? formData.request_plugins
+      : undefined,
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy?.trim() || '',
@@ -654,6 +697,14 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     }
   }
 
+  if (formData.type === 61) {
+    if (formData.plugin_config_text?.trim()) {
+      settingsObj.plugin_config = JSON.parse(formData.plugin_config_text)
+    }
+    if (formData.plugin_routes) {
+      settingsObj.plugin_routes = formData.plugin_routes
+    }
+  }
   // Add vertex_key_type for Vertex AI channels (type 41)
   if (formData.type === 41) {
     settingsObj.vertex_key_type = formData.vertex_key_type || 'json'
