@@ -64,6 +64,7 @@ func TestMain(m *testing.M) {
 		&SystemTaskLock{},
 		&CodexPolicyDecision{},
 		&CodexPolicyIPBlock{},
+		&CodexPolicyDeviceBlock{},
 		&CodexPolicyUserState{},
 		&CodexPolicyRestrictionEvent{},
 	); err != nil {

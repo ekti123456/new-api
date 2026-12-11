@@ -1342,7 +1342,7 @@ func ManageUser(c *gin.Context) {
 	if req.Action == "enable" {
 		// Enabling an account deliberately does not silently clear a shared-IP
 		// penalty or destroy strike history. Point to the explicit release UI.
-		policyWarning = "Account enabled. IP bans and policy strikes are unchanged; check Settings > Operations > Codex2API Audit if access is still restricted."
+		policyWarning = "Account enabled. Device bans and policy strikes are unchanged; check Settings > Operations > Codex2API Audit if access is still restricted."
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

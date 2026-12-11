@@ -17,7 +17,7 @@ import (
 
 func TestPolicyRestrictionAdminEndpointsRequireRootAndReleasePersistently(t *testing.T) {
 	db := setupManageUserTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.CodexPolicyIPBlock{}, &model.CodexPolicyDecision{}, &model.CodexPolicyRestrictionEvent{}))
+	require.NoError(t, db.AutoMigrate(&model.CodexPolicyDeviceBlock{}, &model.CodexPolicyDecision{}, &model.CodexPolicyRestrictionEvent{}))
 	common.OptionMapRWMutex.Lock()
 	previous := common.OptionMap
 	common.OptionMap = map[string]string{common.CodexPolicyOption: `{"enabled":true,"identity_forward_enabled":true,"ip_block_enabled":true,"strike_enabled":true,"ban_after":2,"window_seconds":604800,"bindings":[]}`}
@@ -29,18 +29,19 @@ func TestPolicyRestrictionAdminEndpointsRequireRootAndReleasePersistently(t *tes
 	require.NoError(t, db.Create(&root).Error)
 	require.NoError(t, db.Create(&user).Error)
 	now := time.Now().Unix()
-	block := model.CodexPolicyIPBlock{IP: "203.0.113.42", UserID: user.Id, DecisionID: "endpoint-release", CreatedAt: now, ExpiresAt: now + 3600}
+	block := model.CodexPolicyDeviceBlock{InstallationID: "93fbeba1-f721-4ad7-aeca-d09ade763ffe", UserID: user.Id, DecisionID: "endpoint-release", CreatedAt: now, ExpiresAt: now + 3600}
 	require.NoError(t, db.Create(&block).Error)
 	router := gin.New()
 	require.NoError(t, router.SetTrustedProxies(nil))
 	routes := router.Group("/policy", middleware.RootAuth())
-	routes.GET("/ips", ListCodex2APIPolicyIPBlocks)
+	routes.GET("/devices", ListCodex2APIPolicyDeviceBlocks)
 	routes.GET("/details", GetCodex2APIPolicyRestrictions)
 	routes.POST("/release", ReleaseCodex2APIPolicyRestrictions)
 	for _, key := range []string{"", userKey, rootKey} {
-		request := httptest.NewRequest(http.MethodGet, "/policy/ips", nil)
+		request := httptest.NewRequest(http.MethodGet, "/policy/devices", nil)
 		request.Header.Set("Authorization", "Bearer "+key)
-		request.RemoteAddr = block.IP + ":1234"
+		request.RemoteAddr = "203.0.113.42:1234"
+		request.Header.Set("X-Codex-Installation-Id", block.InstallationID)
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, request)
 		if key != rootKey {
@@ -51,22 +52,22 @@ func TestPolicyRestrictionAdminEndpointsRequireRootAndReleasePersistently(t *tes
 		assert.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
 		var page struct {
 			Data struct {
-				Items []model.CodexPolicyIPBlockView `json:"items"`
-				Total int64                          `json:"total"`
+				Items []model.CodexPolicyDeviceBlockView `json:"items"`
+				Total int64                              `json:"total"`
 			} `json:"data"`
 		}
 		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &page))
 		require.Len(t, page.Data.Items, 1)
 		assert.Equal(t, int64(1), page.Data.Total)
 	}
-	request := httptest.NewRequest(http.MethodGet, "/policy/details?ip=203.0.113.42", nil)
+	request := httptest.NewRequest(http.MethodGet, "/policy/details?installation_id=93fbeba1-f721-4ad7-aeca-d09ade763ffe", nil)
 	request.Header.Set("Authorization", "Bearer "+rootKey)
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	require.Equal(t, 200, recorder.Code, recorder.Body.String())
-	assert.Contains(t, recorder.Body.String(), `"login_limit"`)
+	assert.Contains(t, recorder.Body.String(), block.InstallationID)
 	assert.Contains(t, recorder.Body.String(), `"policy_disabled":false`)
-	raw, err := common.Marshal(model.CodexPolicyRelease{UserID: user.Id, IPs: []model.CodexPolicyIPRelease{{IP: block.IP, DecisionID: block.DecisionID}}, Reason: "reviewed"})
+	raw, err := common.Marshal(model.CodexPolicyRelease{UserID: user.Id, Devices: []model.CodexPolicyDeviceRelease{{InstallationID: block.InstallationID, DecisionID: block.DecisionID}}, Reason: "reviewed"})
 	require.NoError(t, err)
 	for index, expected := range []int{200, 409} {
 		request = httptest.NewRequest(http.MethodPost, "/policy/release", strings.NewReader(string(raw)))
@@ -76,12 +77,12 @@ func TestPolicyRestrictionAdminEndpointsRequireRootAndReleasePersistently(t *tes
 		require.Equal(t, expected, recorder.Code, "attempt %d: %s", index, recorder.Body.String())
 	}
 	// Reload the row rather than relying on an in-process allow-list/cache.
-	var stored model.CodexPolicyIPBlock
-	require.NoError(t, db.Where("ip = ?", block.IP).First(&stored).Error)
+	var stored model.CodexPolicyDeviceBlock
+	require.NoError(t, db.Where("installation_id = ?", block.InstallationID).First(&stored).Error)
 	assert.Positive(t, stored.RevokedAt)
 	assert.Equal(t, root.Id, stored.RevokedBy)
 	assert.Equal(t, "reviewed", stored.RevokeReason)
-	blocked, err := model.IsCodexPolicyIPBlocked(block.IP, time.Now())
+	blocked, err := model.IsCodexPolicyDeviceBlocked(block.InstallationID, time.Now())
 	require.NoError(t, err)
 	assert.False(t, blocked)
 
@@ -93,18 +94,19 @@ func TestPolicyRestrictionAdminEndpointsRequireRootAndReleasePersistently(t *tes
 		if decisionID != "" {
 			result, err := model.ApplyCodexPolicyDecision(model.CodexPolicyDecisionInput{
 				Decision: model.CodexPolicyDecision{
-					DecisionID: decisionID, RequestID: "new-request", UserID: user.Id, ClientIP: block.IP,
+					DecisionID: decisionID, RequestID: "new-request", UserID: user.Id, InstallationID: block.InstallationID, ClientIP: "203.0.113.42",
 					Action: "block", ReasonCode: model.CodexPolicyReasonUpstreamCyberPolicy, StrikeEligible: true,
 				},
-				AuditEnabled: true, StrikeEnabled: true, IPBlockEnabled: true, BanAfter: 1, WindowSeconds: 3600,
+				AuditEnabled: true, StrikeEnabled: true, DeviceBlockEnabled: true, BanAfter: 1, WindowSeconds: 3600,
 			})
 			require.NoError(t, err)
-			require.True(t, result.IPBlocked)
+			require.True(t, result.DeviceBlocked)
 			expected = http.StatusForbidden
 		}
 		request = httptest.NewRequest(http.MethodGet, "/access", nil)
 		request.Header.Set("Authorization", "Bearer "+userKey)
-		request.RemoteAddr = block.IP + ":1234"
+		request.RemoteAddr = "203.0.113.42:1234"
+		request.Header.Set("X-Codex-Installation-Id", block.InstallationID)
 		recorder = httptest.NewRecorder()
 		router.ServeHTTP(recorder, request)
 		require.Equal(t, expected, recorder.Code, recorder.Body.String())
@@ -115,7 +117,7 @@ func TestPolicyRestrictionAdminEndpointsRequireRootAndReleasePersistently(t *tes
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	require.Equal(t, http.StatusConflict, recorder.Code, recorder.Body.String())
-	blocked, err = model.IsCodexPolicyIPBlocked(block.IP, time.Now())
+	blocked, err = model.IsCodexPolicyDeviceBlocked(block.InstallationID, time.Now())
 	require.NoError(t, err)
 	assert.True(t, blocked)
 }

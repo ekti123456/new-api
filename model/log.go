@@ -167,9 +167,22 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 	}
 }
 
+// Older gateway versions stored the raw transport cause in user-visible
+// error records. Mask it on read so administrator diagnostics stay intact.
+func publicCodexReadError(message string) string {
+	if strings.Contains(message, "SIWC upstream connection inactive: no data received before idle timeout") ||
+		strings.Contains(message, "SIWC upstream stalled: no data frames before progress timeout") {
+		return "上游响应超时，请稍后重试。"
+	}
+	return message
+}
+
 func formatUserLogs(logs []*Log, startIdx int) {
 	for i := range logs {
 		logs[i].ChannelName = ""
+		if logs[i].Type == LogTypeError {
+			logs[i].Content = publicCodexReadError(logs[i].Content)
+		}
 		var otherMap map[string]interface{}
 		otherMap, _ = common.StrToMap(logs[i].Other)
 		if otherMap != nil {
@@ -178,7 +191,18 @@ func formatUserLogs(logs []*Log, startIdx int) {
 			// Remove operation-audit details (operator/route info), admin-only.
 			delete(otherMap, "audit_info")
 			// delete(otherMap, "reject_reason")
-			// delete(otherMap, "stream_status")
+			if stream, ok := otherMap["stream_status"].(map[string]interface{}); ok {
+				if message, ok := stream["end_error"].(string); ok {
+					stream["end_error"] = publicCodexReadError(message)
+				}
+				if entries, ok := stream["errors"].([]interface{}); ok {
+					for i, entry := range entries {
+						if message, ok := entry.(string); ok {
+							entries[i] = publicCodexReadError(message)
+						}
+					}
+				}
+			}
 		}
 		logs[i].Other = common.MapToJsonStr(otherMap)
 	}

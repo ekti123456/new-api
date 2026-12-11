@@ -93,11 +93,11 @@ async function auditRequest<T>(
     if (
       isAxiosError(error) &&
       error.response?.status === 400 &&
-      ['/ip-blocks', '/restrictions', '/release'].some((path) =>
+      ['/device-blocks', '/restrictions', '/release'].some((path) =>
         suffix.startsWith(path)
       )
     ) {
-      throw new Error('Invalid IP address, user ID or release parameters.')
+      throw new Error('Invalid installation ID, user ID or release parameters.')
     }
     throw new Error('Audit request failed. Reload settings and try again.')
   }
@@ -120,8 +120,8 @@ export async function getAuditStatus() {
   return auditRequest<Record<string, ProbeResult>>('get', '/status')
 }
 
-export type PolicyIPBlock = {
-  ip: string
+export type PolicyDeviceBlock = {
+  installation_id: string
   user_id: number
   decision_id: string
   request_id: string
@@ -132,19 +132,20 @@ export type PolicyIPBlock = {
   revoked_by: number
   revoke_reason: string
 }
-type IPEnforcement = { enabled: boolean; source: string }
-export type PolicyIPPage = {
-  items: PolicyIPBlock[]
+type DeviceEnforcement = { enabled: boolean; source: string }
+export type PolicyDevicePage = {
+  items: PolicyDeviceBlock[]
   total: number
   page_size: number
   server_time: number
-  enforcement: IPEnforcement
+  enforcement: DeviceEnforcement
 }
 export type PolicyRestrictionDetails = {
   server_time: number
-  enforcement: IPEnforcement
-  ip?: string
-  ip_block?: PolicyIPBlock
+  enforcement: DeviceEnforcement
+  installation_id?: string
+  device_block?: PolicyDeviceBlock
+  login_limit_ip?: string
   login_limit_error?: boolean
   login_limit?: {
     enabled: boolean
@@ -162,11 +163,12 @@ export type PolicyRestrictionDetails = {
     policy_disabled: boolean
     state: { revision: number; reset_after_id: number }
     active_strikes: number
-    active_ips: PolicyIPBlock[]
-    active_ip_count: number
+    active_devices: PolicyDeviceBlock[]
+    active_device_count: number
     events: Array<{
       id: number
-      ip: string
+      installation_id?: string
+      ip?: string
       action: string
       actor_id: number
       created_at: number
@@ -176,18 +178,18 @@ export type PolicyRestrictionDetails = {
 }
 export type PolicyRelease = {
   user_id: number
-  ips: Array<{ ip: string; decision_id: string }>
+  devices: Array<{ installation_id: string; decision_id: string }>
   state_revision?: number
   user_auth_version?: number
   restore_account: boolean
   reset_strikes: boolean
   reason: string
 }
-export async function getPolicyIPBlocks(params: Record<string, string>) {
+export async function getPolicyDeviceBlocks(params: Record<string, string>) {
   return (
-    await auditRequest<PolicyIPPage>(
+    await auditRequest<PolicyDevicePage>(
       'get',
-      `/ip-blocks?${new URLSearchParams(params)}`
+      `/device-blocks?${new URLSearchParams(params)}`
     )
   ).data
 }

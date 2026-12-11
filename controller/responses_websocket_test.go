@@ -31,7 +31,7 @@ import (
 
 var responsesWSTestUserSequence atomic.Int64
 
-func TestResponsesWebSocketRechecksIPBanOnEstablishedConnection(t *testing.T) {
+func TestResponsesWebSocketRechecksDeviceBanOnEstablishedConnection(t *testing.T) {
 	var calls atomic.Int32
 	fixture := newResponsesWSBillingTest(t, `tier("base", p * 2)`, func(ws *websocket.Conn, _ *http.Request) {
 		for {
@@ -44,12 +44,12 @@ func TestResponsesWebSocketRechecksIPBanOnEstablishedConnection(t *testing.T) {
 			}
 		}
 	})
-	require.NoError(t, model.DB.AutoMigrate(&model.CodexPolicyIPBlock{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.CodexPolicyDeviceBlock{}))
 	t.Setenv("CODEX2API_POLICY_IP_BLOCK_ENABLED", "true")
-	frame := []byte(`{"type":"response.create","model":"ws-billing","input":"IP policy check"}`)
+	frame := []byte(`{"type":"response.create","model":"ws-billing","input":"device policy check","client_metadata":{"x-codex-installation-id":"93fbeba1-f721-4ad7-aeca-d09ade763ffe"}}`)
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, frame))
 	require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
-	require.NoError(t, model.DB.Create(&model.CodexPolicyIPBlock{IP: "127.0.0.1", UserID: fixture.user.Id, DecisionID: "websocket-ip", CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix()}).Error)
+	require.NoError(t, model.DB.Create(&model.CodexPolicyDeviceBlock{InstallationID: "93fbeba1-f721-4ad7-aeca-d09ade763ffe", UserID: fixture.user.Id, DecisionID: "websocket-ip", CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix()}).Error)
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, frame))
 	event := readResponsesWSTestEvent(t, fixture.client)
 	assert.Equal(t, "error", event["type"])

@@ -60,12 +60,12 @@ type newAPIPolicyConfig struct {
 }
 
 type newAPIPolicyEnforcementConfig struct {
-	AuditEnabled      bool
-	StrikeEnabled     bool
-	AccountBanEnabled bool
-	IPBlockEnabled    bool
-	BanAfter          int
-	WindowSeconds     int
+	AuditEnabled       bool
+	StrikeEnabled      bool
+	AccountBanEnabled  bool
+	DeviceBlockEnabled bool
+	BanAfter           int
+	WindowSeconds      int
 }
 
 type newAPIPolicyRequestContext struct {
@@ -75,6 +75,7 @@ type newAPIPolicyRequestContext struct {
 	LogRequestID    string
 	UserID          int
 	ClientIP        string
+	InstallationID  string
 	PlatformID      string
 	ChannelID       int
 	Secret          string
@@ -104,6 +105,7 @@ func (connection *NewAPIPolicyConnection) Bind(c *gin.Context) {
 	}
 	c.Set(newAPIPolicyRequestContextGinKey, nil)
 	request := connection.request
+	request.InstallationID = c.GetString(common2.CodexPolicyDeviceContextKey)
 	if c.GetInt("id") != request.UserID || c.GetInt("channel_id") != request.ChannelID {
 		return
 	}
@@ -354,7 +356,7 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	requestContext := newAPIPolicyRequestContext{
 		ErrorAttempt:    common2.CodexUpstreamErrorAttemptForContext(c),
 		DispatchAttempt: common2.CodexDispatchAttemptForContext(c),
-		RequestID:       requestID, UserID: info.UserId, ClientIP: clientIP,
+		RequestID:       requestID, UserID: info.UserId, ClientIP: clientIP, InstallationID: c.GetString(common2.CodexPolicyDeviceContextKey),
 		PlatformID: binding.PlatformID, ChannelID: info.ChannelId, Secret: binding.Secret,
 		Enforcement: cfg.Enforcement,
 	}
@@ -418,6 +420,13 @@ func newAPIPolicyStableSessionID(c *gin.Context, info *relaycommon.RelayInfo) st
 // that send it separately, followed by client_metadata and embedded turn
 // metadata used by Responses WS.
 func newAPIPolicyInstallationID(c *gin.Context, info *relaycommon.RelayInfo) string {
+	if c != nil {
+		// Authentication captured the original UUID before request plugins or
+		// channel overrides ran. Use the same value for signing and enforcement.
+		if id := c.GetString(common2.CodexPolicyDeviceContextKey); id != "" {
+			return id
+		}
+	}
 	for _, name := range []string{"X-Codex-Installation-Id", "X-Codex-Installation-ID"} {
 		if c != nil {
 			if value := normalizeNewAPIPolicyInstallationID(c.GetHeader(name)); value != "" {
@@ -665,11 +674,11 @@ func loadNewAPIPolicyEnforcementConfig() (newAPIPolicyEnforcementConfig, error) 
 	if err != nil {
 		return newAPIPolicyEnforcementConfig{}, err
 	}
-	ipBlockEnabled, err := policyEnvBool("CODEX2API_POLICY_IP_BLOCK_ENABLED", false)
+	deviceBlockEnabled, err := policyEnvBool("CODEX2API_POLICY_IP_BLOCK_ENABLED", false)
 	if err != nil {
 		return newAPIPolicyEnforcementConfig{}, err
 	}
-	if (accountBanEnabled || ipBlockEnabled) && !strikeEnabled {
+	if (accountBanEnabled || deviceBlockEnabled) && !strikeEnabled {
 		return newAPIPolicyEnforcementConfig{}, fmt.Errorf("CODEX2API_POLICY_STRIKE_ENABLED must be true before enabling account or IP penalties")
 	}
 	banAfter, err := policyEnvInt("CODEX2API_POLICY_BAN_AFTER", 2, 1, 1000)
@@ -682,7 +691,7 @@ func loadNewAPIPolicyEnforcementConfig() (newAPIPolicyEnforcementConfig, error) 
 	}
 	return newAPIPolicyEnforcementConfig{
 		AuditEnabled: auditEnabled, StrikeEnabled: strikeEnabled,
-		AccountBanEnabled: accountBanEnabled, IPBlockEnabled: ipBlockEnabled,
+		AccountBanEnabled: accountBanEnabled, DeviceBlockEnabled: deviceBlockEnabled,
 		BanAfter: banAfter, WindowSeconds: windowSeconds,
 	}, nil
 }

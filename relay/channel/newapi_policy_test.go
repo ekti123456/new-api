@@ -1430,7 +1430,7 @@ func TestLoadNewAPIPolicyEnforcementDefaultsAreSafe(t *testing.T) {
 	assert.True(t, config.AuditEnabled)
 	assert.False(t, config.StrikeEnabled)
 	assert.False(t, config.AccountBanEnabled)
-	assert.False(t, config.IPBlockEnabled)
+	assert.False(t, config.DeviceBlockEnabled)
 	assert.Equal(t, 2, config.BanAfter)
 	assert.Equal(t, 7*24*60*60, config.WindowSeconds)
 
@@ -1535,4 +1535,24 @@ func configurePolicyTest(t *testing.T, bindings []newAPIPolicyBinding) {
 	t.Setenv("CODEX2API_POLICY_SECRET", "")
 	t.Setenv("CODEX2API_POLICY_TARGETS", "")
 	t.Setenv("CODEX2API_POLICY_PLATFORM_ID", "")
+}
+
+func TestNewAPIPolicyConnectionAttributesEachDeviceDecisionToItsOwnFrame(t *testing.T) {
+	first, _ := gin.CreateTestContext(httptest.NewRecorder())
+	first.Set(newAPIPolicyRequestContextGinKey, newAPIPolicyRequestContext{
+		UserID: 42, ChannelID: 7, Secret: "test-connection",
+		InstallationID: "93fbeba1-f721-4ad7-aeca-d09ade763ffe",
+	})
+	connection := CaptureNewAPIPolicyConnection(first)
+	require.NotNil(t, connection)
+	for _, id := range []string{"541f75f0-cc52-4976-a2b4-c63098149211", ""} {
+		frame, _ := gin.CreateTestContext(httptest.NewRecorder())
+		frame.Set("id", 42)
+		frame.Set("channel_id", 7)
+		frame.Set(common2.CodexPolicyDeviceContextKey, id)
+		connection.Bind(frame)
+		v, ok := frame.Get(newAPIPolicyRequestContextGinKey)
+		require.True(t, ok)
+		require.Equal(t, id, v.(newAPIPolicyRequestContext).InstallationID)
+	}
 }

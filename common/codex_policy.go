@@ -10,23 +10,24 @@ import (
 
 const CodexPolicyOption = "Codex2APIPolicySecret"
 
-type CodexPolicyIPEnforcement struct {
+type CodexPolicyDeviceEnforcement struct {
 	Enabled bool   `json:"enabled"`
 	Source  string `json:"source"`
 }
 
-type codexPolicyIPSnapshot struct {
+type codexPolicyDeviceSnapshot struct {
 	raw    string
-	config CodexPolicyIPEnforcement
+	config CodexPolicyDeviceEnforcement
 	err    error
 }
 
-var codexPolicyIPConfig atomic.Pointer[codexPolicyIPSnapshot]
+var codexPolicyDeviceConfig atomic.Pointer[codexPolicyDeviceSnapshot]
 
 // Read the same saved option used to create penalties. Parse only on change;
 // request authentication must not decode the (secret-bearing) settings blob.
-// The IP switch controls existing penalties independently of audit collection.
-func ReadCodexPolicyIPEnforcement() (CodexPolicyIPEnforcement, error) {
+// Keep the persisted switch and environment name for upgrades. Only device
+// penalties participate in enforcement.
+func ReadCodexPolicyDeviceEnforcement() (CodexPolicyDeviceEnforcement, error) {
 	OptionMapRWMutex.RLock()
 	raw, saved := OptionMap[CodexPolicyOption]
 	OptionMapRWMutex.RUnlock()
@@ -36,20 +37,20 @@ func ReadCodexPolicyIPEnforcement() (CodexPolicyIPEnforcement, error) {
 			value = "false"
 		}
 		enabled, err := strconv.ParseBool(value)
-		return CodexPolicyIPEnforcement{Enabled: enabled, Source: "environment"}, err
+		return CodexPolicyDeviceEnforcement{Enabled: enabled, Source: "environment"}, err
 	}
-	if cached := codexPolicyIPConfig.Load(); cached != nil && cached.raw == raw {
+	if cached := codexPolicyDeviceConfig.Load(); cached != nil && cached.raw == raw {
 		return cached.config, cached.err
 	}
 	var settings struct {
-		IPBlockEnabled bool `json:"ip_block_enabled"`
+		DeviceBlockEnabled bool `json:"ip_block_enabled"`
 	}
-	snapshot := &codexPolicyIPSnapshot{raw: raw, config: CodexPolicyIPEnforcement{Source: "database"}}
+	snapshot := &codexPolicyDeviceSnapshot{raw: raw, config: CodexPolicyDeviceEnforcement{Source: "database"}}
 	if err := UnmarshalJsonStr(raw, &settings); err != nil {
-		snapshot.err = errors.New("invalid saved IP enforcement settings")
+		snapshot.err = errors.New("invalid saved device enforcement settings")
 	} else {
-		snapshot.config.Enabled = settings.IPBlockEnabled
+		snapshot.config.Enabled = settings.DeviceBlockEnabled
 	}
-	codexPolicyIPConfig.Store(snapshot)
+	codexPolicyDeviceConfig.Store(snapshot)
 	return snapshot.config, snapshot.err
 }

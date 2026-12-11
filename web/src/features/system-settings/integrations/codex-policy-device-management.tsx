@@ -39,10 +39,10 @@ import {
 
 import { SettingsCard } from '../components/settings-card'
 import {
-  getPolicyIPBlocks,
+  getPolicyDeviceBlocks,
   getPolicyRestrictions,
   releasePolicyRestrictions,
-  type PolicyIPBlock,
+  type PolicyDeviceBlock,
   type PolicyRelease,
 } from './codex-audit-api'
 
@@ -50,15 +50,15 @@ function displayTime(seconds: number) {
   return seconds > 0 ? new Date(seconds * 1000).toLocaleString() : '—'
 }
 
-export function PolicyIPManagement() {
+export function PolicyDeviceManagement() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
-  const [ip, setIP] = useState('')
+  const [installationID, setInstallationID] = useState('')
   const [userID, setUserID] = useState('')
   const [status, setStatus] = useState('active')
   const [filters, setFilters] = useState({
-    ip: '',
+    installation_id: '',
     user_id: '',
     status: 'active',
   })
@@ -68,8 +68,8 @@ export function PolicyIPManagement() {
   )
   const [release, setRelease] = useState<PolicyRelease | null>(null)
   const list = useQuery({
-    queryKey: ['codex-policy', 'ips', filters, page],
-    queryFn: () => getPolicyIPBlocks({ ...filters, page: String(page) }),
+    queryKey: ['codex-policy', 'devices', filters, page],
+    queryFn: () => getPolicyDeviceBlocks({ ...filters, page: String(page) }),
     enabled: open,
     retry: false,
     refetchOnWindowFocus: false,
@@ -91,11 +91,13 @@ export function PolicyIPManagement() {
       void queryClient.invalidateQueries({ queryKey: ['codex-policy'] })
     },
   })
-  const beginIPRelease = (row: PolicyIPBlock) => {
+  const beginDeviceRelease = (row: PolicyDeviceBlock) => {
     save.reset()
     setRelease({
       user_id: row.user_id,
-      ips: [{ ip: row.ip, decision_id: row.decision_id }],
+      devices: [
+        { installation_id: row.installation_id, decision_id: row.decision_id },
+      ],
       restore_account: false,
       reset_strikes: false,
       reason: '',
@@ -109,8 +111,8 @@ export function PolicyIPManagement() {
       user_id: user.user_id,
       state_revision: user.state.revision,
       user_auth_version: user.user_auth_version,
-      ips: user.active_ips.map((row) => ({
-        ip: row.ip,
+      devices: user.active_devices.map((row) => ({
+        installation_id: row.installation_id,
         decision_id: row.decision_id,
       })),
       restore_account: user.policy_disabled,
@@ -118,7 +120,7 @@ export function PolicyIPManagement() {
       reason: '',
     })
   }
-  const blockStatus = (row: PolicyIPBlock) => {
+  const blockStatus = (row: PolicyDeviceBlock) => {
     if (row.revoked_at) return t('Revoked')
     if (row.expires_at <= (list.data?.server_time ?? 0)) return t('Expired')
     if (!list.data?.enforcement.enabled) return t('Enforcement paused')
@@ -126,17 +128,17 @@ export function PolicyIPManagement() {
   }
   const user = details.data?.user
   const limiter = details.data?.login_limit
-  const checkedBlock = details.data?.ip_block
-  const checkedIPActive = Boolean(
-    checkedBlock?.ip &&
+  const checkedBlock = details.data?.device_block
+  const checkedDeviceActive = Boolean(
+    checkedBlock?.installation_id &&
     !checkedBlock.revoked_at &&
     checkedBlock.expires_at > (details.data?.server_time ?? 0)
   )
   return (
     <SettingsCard
-      title={t('IP ban management')}
+      title={t('Device ban management')}
       description={t(
-        'Review IP bans, account status and temporary login limits separately. Disabling enforcement retains ban records.'
+        'Review device bans, account status and temporary login limits separately. Disabling enforcement retains ban records.'
       )}
     >
       <div className='space-y-4'>
@@ -146,7 +148,7 @@ export function PolicyIPManagement() {
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
-          {t(open ? 'Hide IP bans' : 'Manage IP bans')}
+          {t(open ? 'Hide device bans' : 'Manage device bans')}
         </Button>
         {open && (
           <>
@@ -155,16 +157,22 @@ export function PolicyIPManagement() {
               onSubmit={(event) => {
                 event.preventDefault()
                 setPage(1)
-                setFilters({ ip: ip.trim(), user_id: userID.trim(), status })
+                setFilters({
+                  installation_id: installationID.trim(),
+                  user_id: userID.trim(),
+                  status,
+                })
               }}
             >
               <Field className='w-64'>
-                <FieldLabel htmlFor='policy-ip'>{t('IP address')}</FieldLabel>
+                <FieldLabel htmlFor='policy-device'>
+                  {t('Installation ID')}
+                </FieldLabel>
                 <Input
-                  id='policy-ip'
-                  value={ip}
-                  onChange={(event) => setIP(event.target.value)}
-                  placeholder={t('Exact IPv4 or IPv6 address')}
+                  id='policy-device'
+                  value={installationID}
+                  onChange={(event) => setInstallationID(event.target.value)}
+                  placeholder={t('Codex installation UUID')}
                 />
               </Field>
               <Field className='w-36'>
@@ -202,9 +210,12 @@ export function PolicyIPManagement() {
               <Button
                 type='button'
                 variant='outline'
-                disabled={!ip.trim() && !userID.trim()}
+                disabled={!installationID.trim() && !userID.trim()}
                 onClick={() =>
-                  setSelection({ ip: ip.trim(), user_id: userID.trim() })
+                  setSelection({
+                    installation_id: installationID.trim(),
+                    user_id: userID.trim(),
+                  })
                 }
               >
                 {t('Diagnose access')}
@@ -233,8 +244,8 @@ export function PolicyIPManagement() {
                 <p className='text-sm'>
                   {t(
                     list.data.enforcement.enabled
-                      ? 'IP enforcement is enabled'
-                      : 'IP enforcement is paused'
+                      ? 'Device enforcement is enabled'
+                      : 'Device enforcement is paused'
                   )}
                   {' · '}
                   {t('Configuration source')}:{' '}
@@ -250,7 +261,7 @@ export function PolicyIPManagement() {
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>{t('IP address')}</TableHead>
+                        <TableHead>{t('Installation ID')}</TableHead>
                         <TableHead>{t('User ID')}</TableHead>
                         <TableHead>{t('Reason / Request ID')}</TableHead>
                         <TableHead>{t('Started / Expires')}</TableHead>
@@ -260,8 +271,10 @@ export function PolicyIPManagement() {
                     </TableHeader>
                     <TableBody>
                       {list.data.items.map((row) => (
-                        <TableRow key={row.ip}>
-                          <TableCell className='font-mono'>{row.ip}</TableCell>
+                        <TableRow key={row.installation_id}>
+                          <TableCell className='font-mono'>
+                            {row.installation_id}
+                          </TableCell>
                           <TableCell>{row.user_id}</TableCell>
                           <TableCell>
                             <div>{row.reason_code || '—'}</div>
@@ -308,7 +321,7 @@ export function PolicyIPManagement() {
                                 variant='outline'
                                 onClick={() =>
                                   setSelection({
-                                    ip: row.ip,
+                                    installation_id: row.installation_id,
                                     user_id: String(row.user_id),
                                   })
                                 }
@@ -321,9 +334,9 @@ export function PolicyIPManagement() {
                                     size='sm'
                                     type='button'
                                     variant='outline'
-                                    onClick={() => beginIPRelease(row)}
+                                    onClick={() => beginDeviceRelease(row)}
                                   >
-                                    {t('Release this IP')}
+                                    {t('Release this device')}
                                   </Button>
                                 )}
                             </div>
@@ -333,7 +346,7 @@ export function PolicyIPManagement() {
                       {list.data.items.length === 0 && (
                         <TableRow>
                           <TableCell colSpan={6}>
-                            {t('No matching IP bans')}
+                            {t('No matching device bans')}
                           </TableCell>
                         </TableRow>
                       )}
@@ -383,10 +396,10 @@ export function PolicyIPManagement() {
                 )}
                 {details.data && !details.isError && (
                   <>
-                    {details.data.ip && (
+                    {details.data.installation_id && (
                       <p>
-                        {t('IP address')}: {details.data.ip} ·{' '}
-                        {t('IP enforcement is {{state}}', {
+                        {t('Installation ID')}: {details.data.installation_id} ·{' '}
+                        {t('Device enforcement is {{state}}', {
                           state: t(
                             details.data.enforcement.enabled
                               ? 'Enabled'
@@ -395,14 +408,14 @@ export function PolicyIPManagement() {
                         })}
                       </p>
                     )}
-                    {details.data.ip && (
+                    {details.data.installation_id && (
                       <p>
                         {t(
-                          checkedIPActive
-                            ? 'This IP has an active ban'
-                            : 'This IP has no active ban'
+                          checkedDeviceActive
+                            ? 'This device has an active ban'
+                            : 'This device has no active ban'
                         )}
-                        {checkedIPActive && checkedBlock && (
+                        {checkedDeviceActive && checkedBlock && (
                           <>
                             {' '}
                             · {t('Triggering user')}: {checkedBlock.user_id} ·{' '}
@@ -417,7 +430,8 @@ export function PolicyIPManagement() {
                     )}
                     {limiter && (
                       <p>
-                        {t('Temporary login limit')}: {limiter.count}/
+                        {t('Temporary login limit')} (
+                        {details.data.login_limit_ip}): {limiter.count}/
                         {limiter.limit} ·{' '}
                         {t(limiter.blocked ? 'Limited' : 'Not limited')} ·{' '}
                         {t('Remaining: {{seconds}}s', {
@@ -451,7 +465,7 @@ export function PolicyIPManagement() {
                         </p>
                         <p>
                           {t('Active policy strikes')}: {user.active_strikes} ·{' '}
-                          {t('Active IP bans')}: {user.active_ip_count}
+                          {t('Active device bans')}: {user.active_device_count}
                         </p>
                         {!user.policy_disabled && user.user_status !== 1 && (
                           <p>
@@ -461,24 +475,27 @@ export function PolicyIPManagement() {
                           </p>
                         )}
                         <p className='font-mono text-sm break-all'>
-                          {user.active_ips.map((row) => row.ip).join(', ') ||
-                            '—'}
+                          {user.active_devices
+                            .map((row) => row.installation_id)
+                            .join(', ') || '—'}
                         </p>
                         <Button
                           type='button'
                           variant='outline'
                           disabled={
                             details.isFetching ||
-                            user.active_ip_count > user.active_ips.length
+                            user.active_device_count >
+                              user.active_devices.length
                           }
                           onClick={beginRelatedRelease}
                         >
                           {t('Release related policy restrictions')}
                         </Button>
-                        {user.active_ip_count > user.active_ips.length && (
+                        {user.active_device_count >
+                          user.active_devices.length && (
                           <p>
                             {t(
-                              'Too many related IP bans. Release them individually before a combined release.'
+                              'Too many related device bans. Release them individually before a combined release.'
                             )}
                           </p>
                         )}
@@ -488,15 +505,16 @@ export function PolicyIPManagement() {
                         {user.events.map((event) => (
                           <p key={event.id} className='text-sm break-all'>
                             {displayTime(event.created_at)} · {t(event.action)}{' '}
-                            · {event.ip} · {t('Operator')}:{' '}
-                            {event.actor_id || t('System')} · {event.reason}
+                            · {event.installation_id || event.ip} ·{' '}
+                            {t('Operator')}: {event.actor_id || t('System')} ·{' '}
+                            {event.reason}
                           </p>
                         ))}
                       </>
                     )}
                     <p className='text-muted-foreground text-sm'>
                       {t(
-                        'IP release does not reset temporary login limits. On multiple instances without Redis, check the instance that rejected the login.'
+                        'Device release does not reset temporary login limits. On multiple instances without Redis, check the instance that rejected the login.'
                       )}
                     </p>
                   </>
@@ -513,13 +531,13 @@ export function PolicyIPManagement() {
         }}
         title={t('Confirm restriction release')}
         desc={t(
-          'Only the listed restrictions will be changed. Shared-IP users are affected. Audit history is retained and existing sessions are not restored.'
+          'Only the listed restrictions will be changed. Users sharing this installation are affected. Audit history is retained and existing sessions are not restored.'
         )}
         confirmText={t('Release restrictions')}
         isLoading={save.isPending}
         disabled={
           !release?.reason.trim() ||
-          (!release.ips.length &&
+          (!release.devices.length &&
             !release.restore_account &&
             !release.reset_strikes)
         }
@@ -538,8 +556,8 @@ export function PolicyIPManagement() {
               {t('User ID')}: {release.user_id}
             </p>
             <p className='max-h-32 overflow-auto font-mono text-sm break-all'>
-              {release.ips.map((row) => row.ip).join(', ') ||
-                t('No IP changes')}
+              {release.devices.map((row) => row.installation_id).join(', ') ||
+                t('No device changes')}
             </p>
             <p>
               {t(

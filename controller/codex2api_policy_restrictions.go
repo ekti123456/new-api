@@ -1,8 +1,9 @@
 package controller
 
 import (
+	"encoding/json"
 	"errors"
-	"net"
+
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,14 +24,14 @@ func policyRestrictionFailure(c *gin.Context, err error) {
 }
 
 func policyRestrictionQuery(c *gin.Context) (string, int, bool) {
-	ip := strings.TrimSpace(c.Query("ip"))
-	if ip != "" {
-		parsed := net.ParseIP(ip)
-		if parsed == nil {
-			c.JSON(400, gin.H{"success": false, "message": "Enter a valid IP address"})
+	installationID := strings.TrimSpace(c.Query("installation_id"))
+	if installationID != "" {
+		parsed := common.NormalizeCodexInstallationID(installationID)
+		if parsed == "" {
+			c.JSON(400, gin.H{"success": false, "message": "Enter a valid installation ID"})
 			return "", 0, false
 		}
-		ip = parsed.String()
+		installationID = parsed
 	}
 	userID := 0
 	if raw := c.Query("user_id"); raw != "" {
@@ -41,12 +42,12 @@ func policyRestrictionQuery(c *gin.Context) (string, int, bool) {
 			return "", 0, false
 		}
 	}
-	return ip, userID, true
+	return installationID, userID, true
 }
 
-func ListCodex2APIPolicyIPBlocks(c *gin.Context) {
+func ListCodex2APIPolicyDeviceBlocks(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	ip, userID, ok := policyRestrictionQuery(c)
+	installationID, userID, ok := policyRestrictionQuery(c)
 	if !ok {
 		return
 	}
@@ -60,13 +61,13 @@ func ListCodex2APIPolicyIPBlocks(c *gin.Context) {
 		c.JSON(400, gin.H{"success": false, "message": "Invalid restriction status"})
 		return
 	}
-	config, err := common.ReadCodexPolicyIPEnforcement()
+	config, err := common.ReadCodexPolicyDeviceEnforcement()
 	if err != nil {
 		policyRestrictionFailure(c, err)
 		return
 	}
 	now := time.Now().Unix()
-	rows, total, err := model.ListCodexPolicyIPBlocks(ip, userID, status, (page-1)*50, 50, now)
+	rows, total, err := model.ListCodexPolicyDeviceBlocks(installationID, userID, status, (page-1)*50, 50, now)
 	if err != nil {
 		policyRestrictionFailure(c, err)
 		return
@@ -76,39 +77,47 @@ func ListCodex2APIPolicyIPBlocks(c *gin.Context) {
 
 func GetCodex2APIPolicyRestrictions(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	ip, userID, ok := policyRestrictionQuery(c)
+	installationID, userID, ok := policyRestrictionQuery(c)
 	if !ok {
 		return
 	}
-	if ip == "" && userID == 0 {
-		c.JSON(400, gin.H{"success": false, "message": "Enter an IP address or user ID"})
+	if installationID == "" && userID == 0 {
+		c.JSON(400, gin.H{"success": false, "message": "Enter an installation ID or user ID"})
 		return
 	}
-	config, err := common.ReadCodexPolicyIPEnforcement()
+	config, err := common.ReadCodexPolicyDeviceEnforcement()
 	if err != nil {
 		policyRestrictionFailure(c, err)
 		return
 	}
 	data := gin.H{"enforcement": config, "server_time": time.Now().Unix()}
-	if ip != "" {
-		var block model.CodexPolicyIPBlock
-		if err := model.DB.Where("ip = ?", ip).Find(&block).Error; err != nil {
+	if installationID != "" {
+		var block model.CodexPolicyDeviceBlock
+		if err := model.DB.Where("installation_id = ?", installationID).Find(&block).Error; err != nil {
 			policyRestrictionFailure(c, err)
 			return
 		}
 		if userID == 0 {
 			userID = block.UserID
 		}
-		data["ip_block"] = block
-		data["ip"] = ip
-		limiter, err := middleware.GetCriticalRateLimitStatus(c.Request.Context(), ip)
-		if err != nil {
-			// Preserve useful IP/account evidence if Redis is unavailable, while
-			// making clear that the limiter's status is unknown, not unblocked.
-			data["login_limit_error"] = true
-			logger.LogError(c.Request.Context(), "login limiter inspection failed: "+err.Error())
-		} else {
-			data["login_limit"] = limiter
+		data["device_block"] = block
+		data["installation_id"] = installationID
+		var trigger model.CodexPolicyDecision
+		if block.DecisionID != "" {
+			if err := model.DB.Select("client_ip").Where("decision_id = ?", block.DecisionID).Find(&trigger).Error; err != nil {
+				policyRestrictionFailure(c, err)
+				return
+			}
+		}
+		if trigger.ClientIP != "" {
+			data["login_limit_ip"] = trigger.ClientIP
+			limiter, err := middleware.GetCriticalRateLimitStatus(c.Request.Context(), trigger.ClientIP)
+			if err != nil {
+				data["login_limit_error"] = true
+				logger.LogError(c.Request.Context(), "login limiter inspection failed: "+err.Error())
+			} else {
+				data["login_limit"] = limiter
+			}
 		}
 	}
 	if userID > 0 {
@@ -133,11 +142,17 @@ func GetCodex2APIPolicyRestrictions(c *gin.Context) {
 
 func ReleaseCodex2APIPolicyRestrictions(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	var input model.CodexPolicyRelease
-	if err := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10), &input); err != nil {
+	// Reject confirmations from an older management page: silently ignoring
+	// its IP list could still restore the account or reset strikes.
+	var payload struct {
+		model.CodexPolicyRelease
+		LegacyIPs json.RawMessage `json:"ips"`
+	}
+	if err := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10), &payload); err != nil || len(payload.LegacyIPs) != 0 {
 		c.JSON(400, gin.H{"success": false, "message": "Invalid restriction release"})
 		return
 	}
+	input := payload.CodexPolicyRelease
 	err := model.ReleaseCodexPolicyRestrictions(input, c.GetInt("id"))
 	if errors.Is(err, model.ErrInvalidPolicyRelease) {
 		c.JSON(400, gin.H{"success": false, "message": "Invalid restriction release"})
@@ -151,6 +166,6 @@ func ReleaseCodex2APIPolicyRestrictions(c *gin.Context) {
 		policyRestrictionFailure(c, err)
 		return
 	}
-	recordManageAuditFor(c, input.UserID, "codex_policy.release", map[string]interface{}{"ips": input.IPs, "restore_account": input.RestoreAccount, "reset_strikes": input.ResetStrikes, "reason": input.Reason})
+	recordManageAuditFor(c, input.UserID, "codex_policy.release", map[string]interface{}{"devices": input.Devices, "restore_account": input.RestoreAccount, "reset_strikes": input.ResetStrikes, "reason": input.Reason})
 	c.JSON(200, gin.H{"success": true})
 }

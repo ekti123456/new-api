@@ -233,7 +233,7 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.PUT("/codex2api-policy", middleware.CriticalRateLimit(), controller.SaveCodex2APIPolicySettings)
 			optionRoute.POST("/codex2api-policy/test", middleware.CriticalRateLimit(), controller.TestCodex2APIConnection)
 			optionRoute.GET("/codex2api-policy/status", controller.GetCodex2APIConnectionStatus)
-			optionRoute.GET("/codex2api-policy/ip-blocks", controller.ListCodex2APIPolicyIPBlocks)
+			optionRoute.GET("/codex2api-policy/device-blocks", controller.ListCodex2APIPolicyDeviceBlocks)
 			optionRoute.GET("/codex2api-policy/restrictions", controller.GetCodex2APIPolicyRestrictions)
 			optionRoute.POST("/codex2api-policy/release", middleware.CriticalRateLimit(), controller.ReleaseCodex2APIPolicyRestrictions)
 			optionRoute.PUT("/", controller.UpdateOption)

@@ -1,9 +1,8 @@
 package model
 
 import (
-	"errors"
 	"fmt"
-	"net"
+
 	"strings"
 	"time"
 
@@ -14,28 +13,6 @@ import (
 
 const CodexPolicyReasonUpstreamCyberPolicy = "upstream_cyber_policy"
 
-var ErrPolicyIPBlocked = errors.New("access denied by IP policy; contact an administrator")
-
-// Administrators remain able to recover a shared-IP deployment. Identity and
-// role must be authenticated before calling this; client headers are not roles.
-func CheckCodexPolicyAccess(role int, ip string) error {
-	if role >= common.RoleAdminUser {
-		return nil
-	}
-	config, err := common.ReadCodexPolicyIPEnforcement()
-	if err != nil || !config.Enabled {
-		return err
-	}
-	blocked, err := IsCodexPolicyIPBlocked(ip, time.Now())
-	if err != nil {
-		return err
-	}
-	if blocked {
-		return ErrPolicyIPBlocked
-	}
-	return nil
-}
-
 // CodexPolicyDecision is the durable replay boundary and audit record for a
 // verified Codex2API policy response. It stores only bounded metadata and an
 // evidence digest; prompt text is deliberately not persisted here.
@@ -44,6 +21,7 @@ type CodexPolicyDecision struct {
 	DecisionID       string `gorm:"size:128;not null;uniqueIndex"`
 	RequestID        string `gorm:"size:128;not null;index"`
 	UserID           int    `gorm:"not null;index"`
+	InstallationID   string `gorm:"size:36"`
 	ClientIP         string `gorm:"size:64;not null;index"`
 	PlatformID       string `gorm:"size:32;not null;index"`
 	ChannelID        int    `gorm:"not null"`
@@ -59,6 +37,7 @@ type CodexPolicyDecision struct {
 	CreatedAt        int64  `gorm:"not null;index"`
 }
 
+// CodexPolicyIPBlock retains pre-device-enforcement history on upgrade.
 type CodexPolicyIPBlock struct {
 	IP           string `json:"ip" gorm:"size:64;primaryKey"`
 	UserID       int    `json:"user_id" gorm:"not null;index"`
@@ -70,14 +49,25 @@ type CodexPolicyIPBlock struct {
 	RevokeReason string `json:"revoke_reason" gorm:"size:300;not null;default:''"`
 }
 
+type CodexPolicyDeviceBlock struct {
+	InstallationID string `json:"installation_id" gorm:"size:36;primaryKey"`
+	UserID         int    `json:"user_id" gorm:"not null;index"`
+	DecisionID     string `json:"decision_id" gorm:"size:128;not null"`
+	CreatedAt      int64  `json:"created_at" gorm:"not null"`
+	ExpiresAt      int64  `json:"expires_at" gorm:"not null;index"`
+	RevokedAt      int64  `json:"revoked_at" gorm:"not null;default:0;index"`
+	RevokedBy      int    `json:"revoked_by" gorm:"not null;default:0"`
+	RevokeReason   string `json:"revoke_reason" gorm:"size:300;not null;default:''"`
+}
+
 type CodexPolicyDecisionInput struct {
-	Decision          CodexPolicyDecision
-	AuditEnabled      bool
-	StrikeEnabled     bool
-	AccountBanEnabled bool
-	IPBlockEnabled    bool
-	BanAfter          int
-	WindowSeconds     int
+	Decision           CodexPolicyDecision
+	AuditEnabled       bool
+	StrikeEnabled      bool
+	AccountBanEnabled  bool
+	DeviceBlockEnabled bool
+	BanAfter           int
+	WindowSeconds      int
 }
 
 type CodexPolicyDecisionResult struct {
@@ -85,7 +75,7 @@ type CodexPolicyDecisionResult struct {
 	Protected     bool
 	StrikeCount   int64
 	AccountBanned bool
-	IPBlocked     bool
+	DeviceBlocked bool
 }
 
 func ApplyCodexPolicyDecision(input CodexPolicyDecisionInput) (CodexPolicyDecisionResult, error) {
@@ -96,6 +86,7 @@ func ApplyCodexPolicyDecision(input CodexPolicyDecisionInput) (CodexPolicyDecisi
 	if input.BanAfter <= 0 || input.WindowSeconds <= 0 {
 		return CodexPolicyDecisionResult{}, fmt.Errorf("invalid Codex2API policy strike window")
 	}
+	decision.InstallationID = common.NormalizeCodexInstallationID(decision.InstallationID)
 	if decision.CreatedAt <= 0 {
 		decision.CreatedAt = time.Now().Unix()
 	}
@@ -179,23 +170,22 @@ func ApplyCodexPolicyDecision(input CodexPolicyDecisionInput) (CodexPolicyDecisi
 			}
 		}
 
-		if input.IPBlockEnabled {
-			parsedIP := net.ParseIP(decision.ClientIP)
-			if parsedIP == nil {
+		if input.DeviceBlockEnabled {
+			if decision.InstallationID == "" {
 				return nil
 			}
-			block := CodexPolicyIPBlock{
-				IP: parsedIP.String(), UserID: decision.UserID, DecisionID: decision.DecisionID,
+			block := CodexPolicyDeviceBlock{
+				InstallationID: decision.InstallationID, UserID: decision.UserID, DecisionID: decision.DecisionID,
 				CreatedAt: decision.CreatedAt, ExpiresAt: decision.CreatedAt + int64(input.WindowSeconds),
 			}
 			if err := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "ip"}},
+				Columns:   []clause.Column{{Name: "installation_id"}},
 				DoUpdates: clause.AssignmentColumns([]string{"user_id", "decision_id", "created_at", "expires_at", "revoked_at", "revoked_by", "revoke_reason"}),
 			}).Create(&block).Error; err != nil {
 				return err
 			}
-			result.IPBlocked = true
-			if err := tx.Create(&CodexPolicyRestrictionEvent{IP: block.IP, UserID: user.Id, DecisionID: decision.DecisionID, Action: "block_ip", CreatedAt: decision.CreatedAt}).Error; err != nil {
+			result.DeviceBlocked = true
+			if err := tx.Create(&CodexPolicyRestrictionEvent{InstallationID: block.InstallationID, UserID: user.Id, DecisionID: decision.DecisionID, Action: "block_device", CreatedAt: decision.CreatedAt}).Error; err != nil {
 				return err
 			}
 		}
@@ -228,15 +218,13 @@ func ApplyCodexPolicyDecision(input CodexPolicyDecisionInput) (CodexPolicyDecisi
 	return result, nil
 }
 
-func IsCodexPolicyIPBlocked(ip string, now time.Time) (bool, error) {
-	ip = strings.TrimSpace(ip)
-	parsedIP := net.ParseIP(ip)
-	if parsedIP == nil {
+func IsCodexPolicyDeviceBlocked(installationID string, now time.Time) (bool, error) {
+	installationID = common.NormalizeCodexInstallationID(installationID)
+	if installationID == "" {
 		return false, nil
 	}
-	ip = parsedIP.String()
 	var count int64
-	err := DB.Model(&CodexPolicyIPBlock{}).Where("ip = ? AND expires_at > ? AND revoked_at = ?", ip, now.Unix(), 0).Count(&count).Error
+	err := DB.Model(&CodexPolicyDeviceBlock{}).Where("installation_id = ? AND expires_at > ? AND revoked_at = ?", installationID, now.Unix(), 0).Count(&count).Error
 	return count > 0, err
 }
 

@@ -3,7 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
-	"net"
+
 	"sort"
 	"strings"
 	"time"
@@ -22,33 +22,34 @@ type CodexPolicyUserState struct {
 }
 
 type CodexPolicyRestrictionEvent struct {
-	ID         int64  `json:"id" gorm:"primaryKey"`
-	IP         string `json:"ip" gorm:"size:64;not null;index"`
-	UserID     int    `json:"user_id" gorm:"not null;index"`
-	DecisionID string `json:"decision_id" gorm:"size:128;not null"`
-	Action     string `json:"action" gorm:"size:32;not null"`
-	ActorID    int    `json:"actor_id" gorm:"not null"`
-	Reason     string `json:"reason" gorm:"size:300;not null"`
-	CreatedAt  int64  `json:"created_at" gorm:"not null;index"`
+	ID             int64  `json:"id" gorm:"primaryKey"`
+	IP             string `json:"ip,omitempty" gorm:"size:64;not null;index"`
+	InstallationID string `json:"installation_id,omitempty" gorm:"size:36;index"`
+	UserID         int    `json:"user_id" gorm:"not null;index"`
+	DecisionID     string `json:"decision_id" gorm:"size:128;not null"`
+	Action         string `json:"action" gorm:"size:32;not null"`
+	ActorID        int    `json:"actor_id" gorm:"not null"`
+	Reason         string `json:"reason" gorm:"size:300;not null"`
+	CreatedAt      int64  `json:"created_at" gorm:"not null;index"`
 }
 
-type CodexPolicyIPBlockView struct {
-	CodexPolicyIPBlock
+type CodexPolicyDeviceBlockView struct {
+	CodexPolicyDeviceBlock
 	RequestID  string `json:"request_id"`
 	ReasonCode string `json:"reason_code"`
 }
 
-func ListCodexPolicyIPBlocks(ip string, userID int, status string, offset, limit int, now int64) ([]CodexPolicyIPBlockView, int64, error) {
-	query := DB.Model(&CodexPolicyIPBlock{})
-	if ip != "" {
-		parsed := net.ParseIP(strings.TrimSpace(ip))
-		if parsed == nil {
-			return nil, 0, fmt.Errorf("invalid IP address")
+func ListCodexPolicyDeviceBlocks(installationID string, userID int, status string, offset, limit int, now int64) ([]CodexPolicyDeviceBlockView, int64, error) {
+	query := DB.Model(&CodexPolicyDeviceBlock{})
+	if installationID != "" {
+		parsed := common.NormalizeCodexInstallationID(installationID)
+		if parsed == "" {
+			return nil, 0, fmt.Errorf("invalid installation ID")
 		}
-		query = query.Where("codex_policy_ip_blocks.ip = ?", parsed.String())
+		query = query.Where("codex_policy_device_blocks.installation_id = ?", parsed)
 	}
 	if userID > 0 {
-		query = query.Where("codex_policy_ip_blocks.user_id = ?", userID)
+		query = query.Where("codex_policy_device_blocks.user_id = ?", userID)
 	}
 	switch status {
 	case "active", "":
@@ -71,24 +72,24 @@ func ListCodexPolicyIPBlocks(ip string, userID int, status string, offset, limit
 	if limit < 1 || limit > 100 {
 		limit = 50
 	}
-	rows := []CodexPolicyIPBlockView{}
-	err := query.Select("codex_policy_ip_blocks.*, codex_policy_decisions.request_id, codex_policy_decisions.reason_code").
-		Joins("LEFT JOIN codex_policy_decisions ON codex_policy_decisions.decision_id = codex_policy_ip_blocks.decision_id").
-		Order("codex_policy_ip_blocks.created_at DESC").Order("codex_policy_ip_blocks.ip ASC").Offset(offset).Limit(limit).Scan(&rows).Error
+	rows := []CodexPolicyDeviceBlockView{}
+	err := query.Select("codex_policy_device_blocks.*, codex_policy_decisions.request_id, codex_policy_decisions.reason_code").
+		Joins("LEFT JOIN codex_policy_decisions ON codex_policy_decisions.decision_id = codex_policy_device_blocks.decision_id").
+		Order("codex_policy_device_blocks.created_at DESC").Order("codex_policy_device_blocks.installation_id ASC").Offset(offset).Limit(limit).Scan(&rows).Error
 	return rows, total, err
 }
 
 type CodexPolicyRestrictionDetails struct {
-	UserID          int                           `json:"user_id"`
-	Username        string                        `json:"username"`
-	UserStatus      int                           `json:"user_status"`
-	UserAuthVersion int64                         `json:"user_auth_version"`
-	PolicyDisabled  bool                          `json:"policy_disabled"`
-	State           CodexPolicyUserState          `json:"state"`
-	ActiveStrikes   int64                         `json:"active_strikes"`
-	ActiveIPs       []CodexPolicyIPBlockView      `json:"active_ips"`
-	ActiveIPCount   int64                         `json:"active_ip_count"`
-	Events          []CodexPolicyRestrictionEvent `json:"events"`
+	UserID            int                           `json:"user_id"`
+	Username          string                        `json:"username"`
+	UserStatus        int                           `json:"user_status"`
+	UserAuthVersion   int64                         `json:"user_auth_version"`
+	PolicyDisabled    bool                          `json:"policy_disabled"`
+	State             CodexPolicyUserState          `json:"state"`
+	ActiveStrikes     int64                         `json:"active_strikes"`
+	ActiveDevices     []CodexPolicyDeviceBlockView  `json:"active_devices"`
+	ActiveDeviceCount int64                         `json:"active_device_count"`
+	Events            []CodexPolicyRestrictionEvent `json:"events"`
 }
 
 func GetCodexPolicyRestrictions(userID int, windowSeconds int, now int64) (CodexPolicyRestrictionDetails, error) {
@@ -112,7 +113,7 @@ func GetCodexPolicyRestrictions(userID int, windowSeconds int, now int64) (Codex
 	if err != nil {
 		return detail, err
 	}
-	detail.ActiveIPs, detail.ActiveIPCount, err = ListCodexPolicyIPBlocks("", userID, "active", 0, 100, now)
+	detail.ActiveDevices, detail.ActiveDeviceCount, err = ListCodexPolicyDeviceBlocks("", userID, "active", 0, 100, now)
 	return detail, err
 }
 
@@ -120,42 +121,42 @@ var ErrPolicyRestrictionsChanged = errors.New("restrictions changed; reload befo
 var ErrAccountNotPolicyDisabled = errors.New("account was not disabled by this policy; use user management")
 var ErrInvalidPolicyRelease = errors.New("invalid restriction release")
 
-type CodexPolicyIPRelease struct {
-	IP         string `json:"ip"`
-	DecisionID string `json:"decision_id"`
+type CodexPolicyDeviceRelease struct {
+	InstallationID string `json:"installation_id"`
+	DecisionID     string `json:"decision_id"`
 }
 
 type CodexPolicyRelease struct {
-	UserID          int                    `json:"user_id"`
-	StateRevision   *int64                 `json:"state_revision"`
-	UserAuthVersion int64                  `json:"user_auth_version"`
-	IPs             []CodexPolicyIPRelease `json:"ips"`
-	RestoreAccount  bool                   `json:"restore_account"`
-	ResetStrikes    bool                   `json:"reset_strikes"`
-	Reason          string                 `json:"reason"`
+	UserID          int                        `json:"user_id"`
+	StateRevision   *int64                     `json:"state_revision"`
+	UserAuthVersion int64                      `json:"user_auth_version"`
+	Devices         []CodexPolicyDeviceRelease `json:"devices"`
+	RestoreAccount  bool                       `json:"restore_account"`
+	ResetStrikes    bool                       `json:"reset_strikes"`
+	Reason          string                     `json:"reason"`
 }
 
 // Release is explicit, bounded and conditional. Replaying an old confirmation
 // cannot delete a newer ban or clear strikes accumulated after that snapshot.
 func ReleaseCodexPolicyRestrictions(input CodexPolicyRelease, actorID int) error {
 	input.Reason = strings.TrimSpace(input.Reason)
-	if input.UserID <= 0 || actorID <= 0 || len(input.IPs) > 100 || len(input.Reason) > 300 || input.Reason == "" || (len(input.IPs) == 0 && !input.RestoreAccount && !input.ResetStrikes) {
+	if input.UserID <= 0 || actorID <= 0 || len(input.Devices) > 100 || len(input.Reason) > 300 || input.Reason == "" || (len(input.Devices) == 0 && !input.RestoreAccount && !input.ResetStrikes) {
 		return ErrInvalidPolicyRelease
 	}
-	ips := append([]CodexPolicyIPRelease(nil), input.IPs...)
+	devices := append([]CodexPolicyDeviceRelease(nil), input.Devices...)
 	seen := map[string]bool{}
-	for i := range ips {
-		ip := net.ParseIP(strings.TrimSpace(ips[i].IP))
-		if ip == nil || ips[i].DecisionID == "" || len(ips[i].DecisionID) > 128 {
+	for i := range devices {
+		installationID := common.NormalizeCodexInstallationID(devices[i].InstallationID)
+		if installationID == "" || devices[i].DecisionID == "" || len(devices[i].DecisionID) > 128 {
 			return ErrInvalidPolicyRelease
 		}
-		ips[i].IP = ip.String()
-		if seen[ips[i].IP] {
+		devices[i].InstallationID = installationID
+		if seen[devices[i].InstallationID] {
 			return ErrInvalidPolicyRelease
 		}
-		seen[ips[i].IP] = true
+		seen[devices[i].InstallationID] = true
 	}
-	sort.Slice(ips, func(i, j int) bool { return ips[i].IP < ips[j].IP })
+	sort.Slice(devices, func(i, j int) bool { return devices[i].InstallationID < devices[j].InstallationID })
 	now := time.Now().Unix()
 	var nextAuthVersion int64
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -164,7 +165,7 @@ func ReleaseCodexPolicyRestrictions(input CodexPolicyRelease, actorID int) error
 			if !errors.Is(err, gorm.ErrRecordNotFound) || input.RestoreAccount || input.ResetStrikes {
 				return err
 			}
-			// A deleted user must not make a surviving shared-IP ban permanent.
+			// A deleted user must not make a surviving shared-device ban permanent.
 			user.Id = input.UserID
 		}
 		state := CodexPolicyUserState{UserID: user.Id}
@@ -193,8 +194,8 @@ func ReleaseCodexPolicyRestrictions(input CodexPolicyRelease, actorID int) error
 				return err
 			}
 		}
-		for _, item := range ips {
-			result := tx.Model(&CodexPolicyIPBlock{}).Where("ip = ? AND user_id = ? AND decision_id = ? AND revoked_at = ? AND expires_at > ?", item.IP, user.Id, item.DecisionID, 0, now).
+		for _, item := range devices {
+			result := tx.Model(&CodexPolicyDeviceBlock{}).Where("installation_id = ? AND user_id = ? AND decision_id = ? AND revoked_at = ? AND expires_at > ?", item.InstallationID, user.Id, item.DecisionID, 0, now).
 				Updates(map[string]interface{}{"revoked_at": now, "revoked_by": actorID, "revoke_reason": input.Reason})
 			if result.Error != nil {
 				return result.Error
@@ -202,7 +203,7 @@ func ReleaseCodexPolicyRestrictions(input CodexPolicyRelease, actorID int) error
 			if result.RowsAffected != 1 {
 				return ErrPolicyRestrictionsChanged
 			}
-			if err := tx.Create(&CodexPolicyRestrictionEvent{UserID: user.Id, IP: item.IP, DecisionID: item.DecisionID, Action: "release_ip", ActorID: actorID, Reason: input.Reason, CreatedAt: now}).Error; err != nil {
+			if err := tx.Create(&CodexPolicyRestrictionEvent{UserID: user.Id, InstallationID: item.InstallationID, DecisionID: item.DecisionID, Action: "release_device", ActorID: actorID, Reason: input.Reason, CreatedAt: now}).Error; err != nil {
 				return err
 			}
 		}

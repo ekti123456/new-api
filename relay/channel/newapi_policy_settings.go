@@ -20,7 +20,7 @@ type NewAPIPolicySettings struct {
 	AuditEnabled           bool                  `json:"audit_enabled"`
 	StrikeEnabled          bool                  `json:"strike_enabled"`
 	AccountBanEnabled      bool                  `json:"account_ban_enabled"`
-	IPBlockEnabled         bool                  `json:"ip_block_enabled"`
+	DeviceBlockEnabled     bool                  `json:"ip_block_enabled"`
 	BanAfter               int                   `json:"ban_after"`
 	WindowSeconds          int                   `json:"window_seconds"`
 	CPAInstanceID          string                `json:"cpa_instance_id"`
@@ -33,7 +33,7 @@ type NewAPIPolicyBinding = newAPIPolicyBinding
 func (s NewAPIPolicySettings) runtime() newAPIPolicyConfig {
 	return newAPIPolicyConfig{Enabled: s.Enabled && s.IdentityForwardEnabled, Bindings: s.Bindings,
 		Enforcement: newAPIPolicyEnforcementConfig{AuditEnabled: s.AuditEnabled, StrikeEnabled: s.StrikeEnabled,
-			AccountBanEnabled: s.AccountBanEnabled, IPBlockEnabled: s.IPBlockEnabled, BanAfter: s.BanAfter, WindowSeconds: s.WindowSeconds}}
+			AccountBanEnabled: s.AccountBanEnabled, DeviceBlockEnabled: s.DeviceBlockEnabled, BanAfter: s.BanAfter, WindowSeconds: s.WindowSeconds}}
 }
 
 func savedNewAPIPolicySettings() (NewAPIPolicySettings, bool, error) {
@@ -57,8 +57,8 @@ func (s *NewAPIPolicySettings) Normalize() error {
 	if s.BanAfter < 1 || s.BanAfter > 1000 || s.WindowSeconds < 60 || s.WindowSeconds > 31536000 {
 		return fmt.Errorf("ban_after must be 1-1000; window_seconds must be 60-31536000")
 	}
-	if (s.AccountBanEnabled || s.IPBlockEnabled) && !s.StrikeEnabled {
-		return fmt.Errorf("enable strike accumulation before account or IP penalties")
+	if (s.AccountBanEnabled || s.DeviceBlockEnabled) && !s.StrikeEnabled {
+		return fmt.Errorf("enable strike accumulation before account or device penalties")
 	}
 	s.CPAInstanceID = strings.TrimSpace(s.CPAInstanceID)
 	if len(s.CPAInstanceID) > 256 || strings.ContainsAny(s.CPAInstanceID, "\r\n\x00") {
@@ -112,7 +112,7 @@ func ReadNewAPIPolicySettings() (s NewAPIPolicySettings, source, revision string
 		if err != nil {
 			return
 		}
-		s.AuditEnabled, s.StrikeEnabled, s.AccountBanEnabled, s.IPBlockEnabled = e.AuditEnabled, e.StrikeEnabled, e.AccountBanEnabled, e.IPBlockEnabled
+		s.AuditEnabled, s.StrikeEnabled, s.AccountBanEnabled, s.DeviceBlockEnabled = e.AuditEnabled, e.StrikeEnabled, e.AccountBanEnabled, e.DeviceBlockEnabled
 		s.BanAfter, s.WindowSeconds = e.BanAfter, e.WindowSeconds
 		s.CPAInstanceID = strings.TrimSpace(os.Getenv("CPA_IDENTITY_INSTANCE_ID"))
 		raw := strings.TrimSpace(os.Getenv("CODEX2API_POLICY_BINDINGS"))

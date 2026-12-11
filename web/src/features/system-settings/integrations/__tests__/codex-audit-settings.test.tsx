@@ -37,7 +37,8 @@ const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { api } = await import('@/lib/api')
 const { CodexAuditSettingsSection } =
   await import('../codex-audit-settings-section')
-const { PolicyIPManagement } = await import('../codex-policy-ip-management')
+const { PolicyDeviceManagement } =
+  await import('../codex-policy-device-management')
 const { resources } = await import('@/i18n/config')
 const i18n = createInstance()
 await i18n.use(initReactI18next).init({ lng: 'en', resources: {} })
@@ -76,7 +77,7 @@ const initial = {
   ],
 }
 
-test('IP bans load on demand and releasing one IP preserves account and strike restrictions', async () => {
+test('device bans load on demand and releasing one device preserves account and strike restrictions', async () => {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -86,13 +87,13 @@ test('IP bans load on demand and releasing one IP preserves account and strike r
   const adapter = api.defaults.adapter
   const requests: string[] = []
   const releases: Array<{
-    ips: Array<{ ip: string; decision_id: string }>
+    devices: Array<{ installation_id: string; decision_id: string }>
     restore_account: boolean
     reset_strikes: boolean
     reason: string
   }> = []
   const row = {
-    ip: '203.0.113.42',
+    installation_id: '93fbeba1-f721-4ad7-aeca-d09ade763ffe',
     user_id: 7,
     decision_id: 'decision-1',
     request_id: 'request-1',
@@ -130,7 +131,7 @@ test('IP bans load on demand and releasing one IP preserves account and strike r
       root.render(
         <QueryClientProvider client={query}>
           <I18nextProvider i18n={i18n}>
-            <PolicyIPManagement />
+            <PolicyDeviceManagement />
           </I18nextProvider>
         </QueryClientProvider>
       )
@@ -141,7 +142,7 @@ test('IP bans load on demand and releasing one IP preserves account and strike r
       'closed panel must not add polling or queries'
     )
     const open = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Manage IP bans'
+      (button) => button.textContent === 'Manage device bans'
     )
     assert.ok(open)
     await act(async () => open.click())
@@ -150,7 +151,7 @@ test('IP bans load on demand and releasing one IP preserves account and strike r
     assert.match(container.textContent ?? '', /request-1/)
     assert.match(container.textContent ?? '', /3500s/)
     const release = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Release this IP'
+      (button) => button.textContent === 'Release this device'
     )
     assert.ok(release)
     await act(async () => release.click())
@@ -180,8 +181,8 @@ test('IP bans load on demand and releasing one IP preserves account and strike r
     assert.equal(confirm.disabled, false)
     await act(async () => confirm.click())
     assert.equal(releases.length, 1)
-    assert.deepEqual(releases[0]?.ips, [
-      { ip: row.ip, decision_id: row.decision_id },
+    assert.deepEqual(releases[0]?.devices, [
+      { installation_id: row.installation_id, decision_id: row.decision_id },
     ])
     assert.equal(releases[0]?.restore_account, false)
     assert.equal(releases[0]?.reset_strikes, false)
@@ -197,9 +198,9 @@ test('IP bans load on demand and releasing one IP preserves account and strike r
 for (const locale of [
   {
     language: 'zhCN',
-    title: 'IP 封禁管理',
-    manage: '管理 IP 封禁',
-    release: '仅解除此 IP',
+    title: '设备封禁管理',
+    manage: '管理设备封禁',
+    release: '仅解除此设备',
     confirm: '解除限制',
     remaining: '剩余 3500 秒',
     unchanged: '保持账号状态不变',
@@ -208,9 +209,9 @@ for (const locale of [
   },
   {
     language: 'zhTW',
-    title: 'IP 封禁管理',
-    manage: '管理 IP 封禁',
-    release: '僅解除此 IP',
+    title: '裝置封禁管理',
+    manage: '管理裝置封禁',
+    release: '僅解除此裝置',
     confirm: '解除限制',
     remaining: '剩餘 3500 秒',
     unchanged: '保持帳號狀態不變',
@@ -218,7 +219,7 @@ for (const locale of [
     future: '解封不會豁免後續違規。除非主動勾選重設，否則保留目前違規累計。',
   },
 ]) {
-  test(`${locale.language} IP ban controls and release errors use shipped translations and follow language changes`, async () => {
+  test(`${locale.language} device ban controls and release errors use shipped translations and follow language changes`, async () => {
     const localized = createInstance()
     await localized.use(initReactI18next).init({
       lng: locale.language,
@@ -250,7 +251,7 @@ for (const locale of [
               data: {
                 items: [
                   {
-                    ip: '203.0.113.42',
+                    installation_id: '93fbeba1-f721-4ad7-aeca-d09ade763ffe',
                     user_id: 7,
                     decision_id: 'decision-1',
                     request_id: 'request-1',
@@ -278,7 +279,7 @@ for (const locale of [
         root.render(
           <QueryClientProvider client={query}>
             <I18nextProvider i18n={localized}>
-              <PolicyIPManagement />
+              <PolicyDeviceManagement />
             </I18nextProvider>
           </QueryClientProvider>
         )
@@ -290,7 +291,11 @@ for (const locale of [
       assert.ok(open)
       await act(async () => open.click())
       assert.ok(container.textContent?.includes(locale.remaining))
-      assert.ok(container.textContent?.includes('IP 地址'))
+      assert.ok(
+        container.textContent?.includes(
+          locale.language === 'zhCN' ? '安装 ID' : '安裝 ID'
+        )
+      )
       const release = [...container.querySelectorAll('button')].find(
         (button) => button.textContent === locale.release
       )
@@ -327,7 +332,7 @@ for (const locale of [
         dialog.querySelector('[role="alert"]')?.textContent,
         'Restrictions or settings changed. Reload before trying again.'
       )
-      assert.ok(container.textContent?.includes('Hide IP bans'))
+      assert.ok(container.textContent?.includes('Hide device bans'))
       await act(async () => {
         await localized.changeLanguage(locale.language)
       })

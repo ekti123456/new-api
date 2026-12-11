@@ -307,6 +307,7 @@ func migrateDB() error {
 		&SystemTaskLock{},
 		&CodexPolicyDecision{},
 		&CodexPolicyIPBlock{},
+		&CodexPolicyDeviceBlock{},
 		&CodexPolicyUserState{},
 		&CodexPolicyRestrictionEvent{},
 		&CasbinRule{},
@@ -382,6 +383,7 @@ func migrateDBFast() error {
 		{&SystemTaskLock{}, "SystemTaskLock"},
 		{&CodexPolicyDecision{}, "CodexPolicyDecision"},
 		{&CodexPolicyIPBlock{}, "CodexPolicyIPBlock"},
+		{&CodexPolicyDeviceBlock{}, "CodexPolicyDeviceBlock"},
 		{&CodexPolicyUserState{}, "CodexPolicyUserState"},
 		{&CodexPolicyRestrictionEvent{}, "CodexPolicyRestrictionEvent"},
 	}

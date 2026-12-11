@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -251,11 +252,11 @@ func TestTryUserAuthCredentialClassification(t *testing.T) {
 	assert.Contains(t, databaseFailureResponse.Body.String(), "AUTH_INTERNAL_ERROR")
 }
 
-func TestEnforceCodexPolicyIPBlockRejectsActivePenalty(t *testing.T) {
+func TestEnforceCodexPolicyDeviceBlockRejectsActivePenalty(t *testing.T) {
 	setupDashboardAuthMiddlewareTest(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.CodexPolicyIPBlock{}))
-	require.NoError(t, model.DB.Create(&model.CodexPolicyIPBlock{
-		IP: "203.0.113.42", UserID: 7, DecisionID: "dec_middleware",
+	require.NoError(t, model.DB.AutoMigrate(&model.CodexPolicyDeviceBlock{}))
+	require.NoError(t, model.DB.Create(&model.CodexPolicyDeviceBlock{
+		InstallationID: "93fbeba1-f721-4ad7-aeca-d09ade763ffe", UserID: 7, DecisionID: "dec_middleware",
 		CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
 	}).Error)
 	t.Setenv("CODEX2API_POLICY_IP_BLOCK_ENABLED", "true")
@@ -265,17 +266,18 @@ func TestEnforceCodexPolicyIPBlockRejectsActivePenalty(t *testing.T) {
 	ginContext.Request = httptest.NewRequest(http.MethodPost, "/v1/test", nil)
 	ginContext.Request.RemoteAddr = "203.0.113.42:1234"
 
-	assert.True(t, enforceCodexPolicyIPBlock(ginContext, ginContext.ClientIP()))
+	ginContext.Request.Header.Set("X-Codex-Installation-Id", "93fbeba1-f721-4ad7-aeca-d09ade763ffe")
+	assert.True(t, enforceCodexPolicyDeviceBlock(ginContext))
 
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.Contains(t, response.Body.String(), "access_denied")
 }
 
-func TestCodexPolicyIPBlockUsesSavedSettingsOverEnvironment(t *testing.T) {
+func TestCodexPolicyDeviceBlockUsesSavedSettingsOverEnvironment(t *testing.T) {
 	setupDashboardAuthMiddlewareTest(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.CodexPolicyIPBlock{}))
-	require.NoError(t, model.DB.Create(&model.CodexPolicyIPBlock{
-		IP: "203.0.113.42", UserID: 7, DecisionID: "settings-regression",
+	require.NoError(t, model.DB.AutoMigrate(&model.CodexPolicyDeviceBlock{}))
+	require.NoError(t, model.DB.Create(&model.CodexPolicyDeviceBlock{
+		InstallationID: "93fbeba1-f721-4ad7-aeca-d09ade763ffe", UserID: 7, DecisionID: "settings-regression",
 		CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
 	}).Error)
 	common.OptionMapRWMutex.Lock()
@@ -302,12 +304,13 @@ func TestCodexPolicyIPBlockUsesSavedSettingsOverEnvironment(t *testing.T) {
 			response := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(response)
 			ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
-			assert.Equal(t, test.blocked, enforceCodexPolicyIPBlock(ctx, "203.0.113.42"))
+			ctx.Request.Header.Set("X-Codex-Installation-Id", "93fbeba1-f721-4ad7-aeca-d09ade763ffe")
+			assert.Equal(t, test.blocked, enforceCodexPolicyDeviceBlock(ctx))
 		})
 	}
 }
 
-func TestPolicyIPBanAppliesToDashboardAndAllTokenAuthPaths(t *testing.T) {
+func TestPolicyDeviceBanAppliesToDashboardAndAllTokenAuthPaths(t *testing.T) {
 	setupDashboardAuthMiddlewareTest(t)
 	previousDB, previousMaster, previousPath := model.DB, common.IsMasterNode, common.SQLitePath
 	t.Setenv("SQL_DSN", "")
@@ -320,14 +323,14 @@ func TestPolicyIPBanAppliesToDashboardAndAllTokenAuthPaths(t *testing.T) {
 		model.DB, common.IsMasterNode, common.SQLitePath = previousDB, previousMaster, previousPath
 	})
 	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.UserSession{}))
-	require.NoError(t, model.DB.AutoMigrate(&model.CodexPolicyIPBlock{}, &model.Token{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.CodexPolicyDeviceBlock{}, &model.Token{}))
 	t.Setenv("CODEX2API_POLICY_IP_BLOCK_ENABLED", "true")
 	user := createMiddlewarePATUser(t, "banned-ip-user", "dashboard-pat")
 	token := &model.Token{UserId: user.Id, Key: "policyrelaykey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
 	require.NoError(t, model.DB.Create(token).Error)
 	bundle, err := service.CreateLoginSession(user.Id, "password", "203.0.113.42", "test-client")
 	require.NoError(t, err)
-	block := &model.CodexPolicyIPBlock{IP: "203.0.113.42", UserID: user.Id, DecisionID: "all-entrypoints", CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	block := &model.CodexPolicyDeviceBlock{InstallationID: "93fbeba1-f721-4ad7-aeca-d09ade763ffe", UserID: user.Id, DecisionID: "all-entrypoints", CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix()}
 	require.NoError(t, model.DB.Create(block).Error)
 	for _, route := range []struct {
 		name    string
@@ -346,6 +349,7 @@ func TestPolicyIPBanAppliesToDashboardAndAllTokenAuthPaths(t *testing.T) {
 				require.NoError(t, model.DB.Model(block).Update("revoked_at", revoked).Error)
 				request := httptest.NewRequest(http.MethodGet, "/test", nil)
 				request.RemoteAddr = "[::ffff:203.0.113.42]:1234"
+				request.Header.Set("X-Codex-Installation-Id", "93fbeba1-f721-4ad7-aeca-d09ade763ffe")
 				request.Header.Set("Authorization", "Bearer "+route.key)
 				request.Header.Set("X-Forwarded-For", "198.51.100.2")
 				response := httptest.NewRecorder()
@@ -365,8 +369,34 @@ func TestPolicyIPBanAppliesToDashboardAndAllTokenAuthPaths(t *testing.T) {
 	router.GET("/recovery", RootAuth(), func(c *gin.Context) { c.Status(204) })
 	request := httptest.NewRequest(http.MethodGet, "/recovery", nil)
 	request.RemoteAddr = "203.0.113.42:1234"
+	request.Header.Set("X-Codex-Installation-Id", "93fbeba1-f721-4ad7-aeca-d09ade763ffe")
 	request.Header.Set("Authorization", "Bearer admin-pat")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
 	assert.Equal(t, 204, response.Code, "verified administrators sharing an IP must retain a recovery path")
+}
+
+func TestCodexPolicyDeviceBlockFollowsInstallationAcrossNetworks(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.CodexPolicyDeviceBlock{}))
+	t.Setenv("CODEX2API_POLICY_IP_BLOCK_ENABLED", "true")
+	const blockedID = "93fbeba1-f721-4ad7-aeca-d09ade763ffe"
+	require.NoError(t, model.DB.Create(&model.CodexPolicyDeviceBlock{InstallationID: blockedID, UserID: 7, DecisionID: "device-test", ExpiresAt: time.Now().Add(time.Hour).Unix()}).Error)
+	for _, tc := range []struct {
+		id, peer string
+		user     int
+		blocked  bool
+	}{
+		{blockedID, "203.0.113.42:443", 7, true},
+		{"541f75f0-cc52-4976-a2b4-c63098149211", "203.0.113.42:443", 8, false},
+		{blockedID, "198.51.100.32:443", 8, true},
+		{"", "203.0.113.42:443", 7, false},
+	} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Set("id", tc.user)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"client_metadata":{"x-codex-installation-id":"`+tc.id+`"}}`))
+		ctx.Request.RemoteAddr = tc.peer
+		assert.Equal(t, tc.blocked, enforceCodexPolicyDeviceBlock(ctx))
+		common.CleanupBodyStorage(ctx)
+	}
 }

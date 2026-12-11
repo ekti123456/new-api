@@ -3,9 +3,11 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -61,7 +63,7 @@ func authHelper(c *gin.Context, minRole int) {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"success": false, "code": "AUTH_USER_INVALID", "message": common.TranslateMessage(c, i18n.MsgAuthUserInfoInvalid)})
 		return
 	}
-	if user.Role < common.RoleAdminUser && enforceCodexPolicyIPBlock(c, c.ClientIP()) {
+	if user.Role < common.RoleAdminUser && enforceCodexPolicyDeviceBlock(c) {
 		return
 	}
 	setDashboardAuthContext(c, user, identity, useAccessToken)
@@ -87,7 +89,7 @@ func TryUserAuth() func(c *gin.Context) {
 			return
 		}
 		if credentialKind != dashboardCredentialUnmatched {
-			if user.Role < common.RoleAdminUser && enforceCodexPolicyIPBlock(c, c.ClientIP()) {
+			if user.Role < common.RoleAdminUser && enforceCodexPolicyDeviceBlock(c) {
 				return
 			}
 			setDashboardAuthContext(c, user, identity, credentialKind == dashboardCredentialPAT)
@@ -270,7 +272,7 @@ func TokenOrUserAuth() func(c *gin.Context) {
 				writeDashboardAuthError(c, err)
 				return
 			}
-			if user.Role < common.RoleAdminUser && enforceCodexPolicyIPBlock(c, c.ClientIP()) {
+			if user.Role < common.RoleAdminUser && enforceCodexPolicyDeviceBlock(c) {
 				return
 			}
 			setDashboardAuthContext(c, user, identity, false)
@@ -352,7 +354,7 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			return
 		}
 
-		if userCache.Role < common.RoleAdminUser && enforceCodexPolicyIPBlock(c, c.ClientIP()) {
+		if userCache.Role < common.RoleAdminUser && enforceCodexPolicyDeviceBlock(c) {
 			return
 		}
 		c.Set("id", token.UserId)
@@ -467,7 +469,7 @@ func TokenAuth() func(c *gin.Context) {
 			return
 		}
 
-		if userCache.Role < common.RoleAdminUser && enforceCodexPolicyIPBlock(c, clientIp) {
+		if userCache.Role < common.RoleAdminUser && enforceCodexPolicyDeviceBlock(c) {
 			return
 		}
 		userCache.WriteContext(c)
@@ -526,19 +528,51 @@ func writeUserErrorRateLockResponse(c *gin.Context, status perfmetrics.UserError
 	)
 }
 
-func enforceCodexPolicyIPBlock(c *gin.Context, clientIP string) bool {
-	err := model.CheckCodexPolicyAccess(common.RoleCommonUser, clientIP)
-	if err != nil && !errors.Is(err, model.ErrPolicyIPBlocked) {
-		common.SysLog(fmt.Sprintf("TokenAuth IsCodexPolicyIPBlocked database error for IP %s: %v", clientIP, err))
-		abortWithOpenAiMessage(c, http.StatusInternalServerError,
-			common.TranslateMessage(c, i18n.MsgDatabaseError))
-		return true
-	}
-	if err == nil {
+func enforceCodexPolicyDeviceBlock(c *gin.Context) bool {
+	path := strings.TrimSuffix(c.Request.URL.Path, "/")
+	responsesBody := c.Request.Method == http.MethodPost && (strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/responses/compact"))
+	if !responsesBody && len(c.Request.Header.Values("X-Codex-Installation-Id")) == 0 && len(c.Request.Header.Values("X-Codex-Turn-Metadata")) == 0 {
 		return false
 	}
-	abortWithOpenAiMessage(c, http.StatusForbidden, "Access denied due to a verified policy violation", types.ErrorCodeAccessDenied)
-	return true
+	config, err := common.ReadCodexPolicyDeviceEnforcement()
+	if err != nil {
+		common.SysLog("invalid Codex device enforcement settings")
+		abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+		return true
+	}
+	if !config.Enabled {
+		return false
+	}
+
+	var body []byte
+	if responsesBody {
+		storage, readErr := common.GetBodyStorage(c)
+		if readErr == nil {
+			body, readErr = storage.Bytes()
+		}
+		if readErr != nil {
+			status := http.StatusBadRequest
+			if common.IsRequestBodyTooLargeError(readErr) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			abortWithOpenAiMessage(c, status, "Unable to read request body")
+			return true
+		}
+		// The distributor and request plugins must still see the original body.
+		c.Request.Body = io.NopCloser(storage)
+	}
+	id := common.CodexPolicyInstallationID(c.Request.Header, body)
+	c.Set(common.CodexPolicyDeviceContextKey, id)
+	blocked, err := model.IsCodexPolicyDeviceBlocked(id, time.Now())
+	if err != nil {
+		common.SysLog(fmt.Sprintf("Codex device restriction lookup failed: %v", err))
+		abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+		return true
+	}
+	if blocked {
+		abortWithOpenAiMessage(c, http.StatusForbidden, "Access denied due to a verified policy violation", types.ErrorCodeAccessDenied)
+	}
+	return blocked
 }
 
 func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) error {

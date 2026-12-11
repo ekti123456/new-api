@@ -51,7 +51,7 @@ import {
   type AuditEditor,
 } from './codex-audit-api'
 import { AuditConnectionFields } from './codex-audit-connection'
-import { PolicyIPManagement } from './codex-policy-ip-management'
+import { PolicyDeviceManagement } from './codex-policy-device-management'
 
 const schema = z.object({
   revision: z.string(),
@@ -148,7 +148,7 @@ function AuditEditorForm(props: { initial: AuditEditor }) {
     ['audit_enabled', 'Record audit decisions'],
     ['strike_enabled', 'Accumulate violations'],
     ['account_ban_enabled', 'Allow automatic account restrictions'],
-    ['ip_block_enabled', 'Allow automatic IP restrictions'],
+    ['ip_block_enabled', 'Allow automatic device restrictions'],
   ] as const
 
   return (
@@ -319,7 +319,7 @@ function AuditEditorForm(props: { initial: AuditEditor }) {
           </Button>
         </SettingsForm>
       </Form>
-      <PolicyIPManagement />
+      <PolicyDeviceManagement />
       <ConfirmDialog
         open={removeIndex !== null}
         onOpenChange={(open) => {

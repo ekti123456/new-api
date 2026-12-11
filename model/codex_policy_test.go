@@ -45,14 +45,14 @@ func TestApplyCodexPolicyDecisionProtectsAdministrators(t *testing.T) {
 	admin := createCodexPolicyTestUser(t, common.RoleAdminUser)
 	input := codexPolicyTestInput(admin.Id, "dec_admin", time.Now().Unix())
 	input.AccountBanEnabled = true
-	input.IPBlockEnabled = true
+	input.DeviceBlockEnabled = true
 	input.BanAfter = 1
 
 	result, err := ApplyCodexPolicyDecision(input)
 	require.NoError(t, err)
 	assert.True(t, result.Protected)
 	assert.False(t, result.AccountBanned)
-	assert.False(t, result.IPBlocked)
+	assert.False(t, result.DeviceBlocked)
 
 	var reloaded User
 	require.NoError(t, DB.First(&reloaded, admin.Id).Error)
@@ -103,7 +103,7 @@ func TestApplyCodexPolicyDecisionRebansAfterManualUnbanOnEveryNewCYB(t *testing.
 	createdAt := time.Now().Unix()
 	input := codexPolicyTestInput(user.Id, "dec_cyb_first", createdAt)
 	input.AccountBanEnabled = true
-	input.IPBlockEnabled = true
+	input.DeviceBlockEnabled = true
 	input.WindowSeconds = 7 * 24 * 60 * 60
 
 	first, err := ApplyCodexPolicyDecision(input)
@@ -122,10 +122,10 @@ func TestApplyCodexPolicyDecisionRebansAfterManualUnbanOnEveryNewCYB(t *testing.
 		snapshot, err := GetCodexPolicyRestrictions(user.Id, input.WindowSeconds, time.Now().Unix())
 		require.NoError(t, err)
 		require.True(t, snapshot.PolicyDisabled)
-		require.Len(t, snapshot.ActiveIPs, 1)
+		require.Len(t, snapshot.ActiveDevices, 1)
 		release := CodexPolicyRelease{
 			UserID: user.Id, StateRevision: &snapshot.State.Revision, UserAuthVersion: snapshot.UserAuthVersion,
-			IPs:            []CodexPolicyIPRelease{{IP: snapshot.ActiveIPs[0].IP, DecisionID: snapshot.ActiveIPs[0].DecisionID}},
+			Devices:        []CodexPolicyDeviceRelease{{InstallationID: snapshot.ActiveDevices[0].InstallationID, DecisionID: snapshot.ActiveDevices[0].DecisionID}},
 			RestoreAccount: true, Reason: "reviewed without resetting strikes",
 		}
 		require.NoError(t, ReleaseCodexPolicyRestrictions(release, 99))
@@ -133,7 +133,7 @@ func TestApplyCodexPolicyDecisionRebansAfterManualUnbanOnEveryNewCYB(t *testing.
 		require.NoError(t, err)
 		assert.Equal(t, common.UserStatusEnabled, unblocked.UserStatus)
 		assert.Equal(t, snapshot.ActiveStrikes, unblocked.ActiveStrikes)
-		assert.Zero(t, unblocked.ActiveIPCount)
+		assert.Zero(t, unblocked.ActiveDeviceCount)
 
 		input.Decision.DecisionID = decisionID
 		input.Decision.CreatedAt++
@@ -141,8 +141,8 @@ func TestApplyCodexPolicyDecisionRebansAfterManualUnbanOnEveryNewCYB(t *testing.
 		require.NoError(t, err)
 		assert.Equal(t, int64(3+index), next.StrikeCount)
 		assert.True(t, next.AccountBanned)
-		assert.True(t, next.IPBlocked)
-		blocked, err := IsCodexPolicyIPBlocked(input.Decision.ClientIP, time.Now())
+		assert.True(t, next.DeviceBlocked)
+		blocked, err := IsCodexPolicyDeviceBlocked(input.Decision.InstallationID, time.Now())
 		require.NoError(t, err)
 		assert.True(t, blocked, "a manual release must not exempt new violations")
 		require.ErrorIs(t, ReleaseCodexPolicyRestrictions(release, 99), ErrPolicyRestrictionsChanged)
@@ -167,13 +167,13 @@ func TestApplyCodexPolicyDecisionExpiresCYBOutsideWindow(t *testing.T) {
 	assert.False(t, result.AccountBanned)
 }
 
-func TestApplyCodexPolicyDecisionCanDisableAccountAndTemporarilyBlockIP(t *testing.T) {
+func TestApplyCodexPolicyDecisionCanDisableAccountAndTemporarilyBlockDevice(t *testing.T) {
 	truncateTables(t)
 	user := createCodexPolicyTestUser(t, common.RoleCommonUser)
 	createdAt := time.Now().Unix()
 	input := codexPolicyTestInput(user.Id, "dec_ban_first", createdAt)
 	input.AccountBanEnabled = true
-	input.IPBlockEnabled = true
+	input.DeviceBlockEnabled = true
 
 	_, err := ApplyCodexPolicyDecision(input)
 	require.NoError(t, err)
@@ -182,17 +182,17 @@ func TestApplyCodexPolicyDecisionCanDisableAccountAndTemporarilyBlockIP(t *testi
 	result, err := ApplyCodexPolicyDecision(input)
 	require.NoError(t, err)
 	assert.True(t, result.AccountBanned)
-	assert.True(t, result.IPBlocked)
+	assert.True(t, result.DeviceBlocked)
 
 	var reloaded User
 	require.NoError(t, DB.First(&reloaded, user.Id).Error)
 	assert.Equal(t, common.UserStatusDisabled, reloaded.Status)
 	assert.Greater(t, reloaded.AuthVersion, int64(1))
 
-	blocked, err := IsCodexPolicyIPBlocked(input.Decision.ClientIP, time.Unix(input.Decision.CreatedAt+1, 0))
+	blocked, err := IsCodexPolicyDeviceBlocked(input.Decision.InstallationID, time.Unix(input.Decision.CreatedAt+1, 0))
 	require.NoError(t, err)
 	assert.True(t, blocked)
-	blocked, err = IsCodexPolicyIPBlocked(input.Decision.ClientIP, time.Unix(input.Decision.CreatedAt+int64(input.WindowSeconds)+1, 0))
+	blocked, err = IsCodexPolicyDeviceBlocked(input.Decision.InstallationID, time.Unix(input.Decision.CreatedAt+int64(input.WindowSeconds)+1, 0))
 	require.NoError(t, err)
 	assert.False(t, blocked)
 }
@@ -201,7 +201,7 @@ func TestPolicyReleasePreservesHistoryAndRejectsStaleConfirmation(t *testing.T) 
 	truncateTables(t)
 	user := createCodexPolicyTestUser(t, common.RoleCommonUser)
 	input := codexPolicyTestInput(user.Id, "release-first", time.Now().Unix())
-	input.AccountBanEnabled, input.IPBlockEnabled = true, true
+	input.AccountBanEnabled, input.DeviceBlockEnabled = true, true
 	_, err := ApplyCodexPolicyDecision(input)
 	require.NoError(t, err)
 	input.Decision.DecisionID = "release-second"
@@ -210,9 +210,9 @@ func TestPolicyReleasePreservesHistoryAndRejectsStaleConfirmation(t *testing.T) 
 	snapshot, err := GetCodexPolicyRestrictions(user.Id, input.WindowSeconds, time.Now().Unix())
 	require.NoError(t, err)
 	require.True(t, snapshot.PolicyDisabled)
-	require.Len(t, snapshot.ActiveIPs, 1)
+	require.Len(t, snapshot.ActiveDevices, 1)
 	request := CodexPolicyRelease{UserID: user.Id, StateRevision: &snapshot.State.Revision, UserAuthVersion: snapshot.UserAuthVersion,
-		IPs:            []CodexPolicyIPRelease{{IP: snapshot.ActiveIPs[0].IP, DecisionID: snapshot.ActiveIPs[0].DecisionID}},
+		Devices:        []CodexPolicyDeviceRelease{{InstallationID: snapshot.ActiveDevices[0].InstallationID, DecisionID: snapshot.ActiveDevices[0].DecisionID}},
 		RestoreAccount: true, ResetStrikes: true, Reason: "reviewed"}
 	input.Decision.DecisionID = "release-third"
 	_, err = ApplyCodexPolicyDecision(input)
@@ -223,14 +223,14 @@ func TestPolicyReleasePreservesHistoryAndRejectsStaleConfirmation(t *testing.T) 
 	assert.True(t, snapshot.PolicyDisabled)
 	assert.Equal(t, int64(3), snapshot.ActiveStrikes)
 	request.StateRevision = &snapshot.State.Revision
-	request.IPs[0].DecisionID = snapshot.ActiveIPs[0].DecisionID
+	request.Devices[0].DecisionID = snapshot.ActiveDevices[0].DecisionID
 	require.NoError(t, ReleaseCodexPolicyRestrictions(request, 99))
 	require.ErrorIs(t, ReleaseCodexPolicyRestrictions(request, 99), ErrPolicyRestrictionsChanged)
 	snapshot, err = GetCodexPolicyRestrictions(user.Id, input.WindowSeconds, time.Now().Unix())
 	require.NoError(t, err)
 	assert.Equal(t, common.UserStatusEnabled, snapshot.UserStatus)
 	assert.Zero(t, snapshot.ActiveStrikes)
-	assert.Zero(t, snapshot.ActiveIPCount)
+	assert.Zero(t, snapshot.ActiveDeviceCount)
 	var historyCount int64
 	require.NoError(t, DB.Model(&CodexPolicyDecision{}).Where("user_id = ?", user.Id).Count(&historyCount).Error)
 	assert.Equal(t, int64(3), historyCount)
@@ -242,29 +242,29 @@ func TestPolicyReleasePreservesHistoryAndRejectsStaleConfirmation(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), next.StrikeCount)
 	assert.False(t, next.AccountBanned)
-	assert.False(t, next.IPBlocked)
+	assert.False(t, next.DeviceBlocked)
 	input.Decision.DecisionID = "after-reset-second"
 	next, err = ApplyCodexPolicyDecision(input)
 	require.NoError(t, err)
 	assert.True(t, next.AccountBanned)
-	assert.True(t, next.IPBlocked)
-	blocked, err := IsCodexPolicyIPBlocked(input.Decision.ClientIP, time.Now())
+	assert.True(t, next.DeviceBlocked)
+	blocked, err := IsCodexPolicyDeviceBlocked(input.Decision.InstallationID, time.Now())
 	require.NoError(t, err)
-	assert.True(t, blocked, "new violations reaching the threshold must replace the revoked IP ban")
+	assert.True(t, blocked, "new violations reaching the threshold must replace the revoked device ban")
 	snapshot, err = GetCodexPolicyRestrictions(user.Id, input.WindowSeconds, time.Now().Unix())
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), snapshot.ActiveStrikes)
 	assert.True(t, snapshot.PolicyDisabled)
-	require.Len(t, snapshot.ActiveIPs, 1)
-	assert.Zero(t, snapshot.ActiveIPs[0].RevokedBy)
-	assert.Empty(t, snapshot.ActiveIPs[0].RevokeReason)
+	require.Len(t, snapshot.ActiveDevices, 1)
+	assert.Zero(t, snapshot.ActiveDevices[0].RevokedBy)
+	assert.Empty(t, snapshot.ActiveDevices[0].RevokeReason)
 }
 
-func TestPolicyIPOnlyReleaseAndManualAccountDisableRemainIndependent(t *testing.T) {
+func TestPolicyDeviceOnlyReleaseAndManualAccountDisableRemainIndependent(t *testing.T) {
 	truncateTables(t)
 	user := createCodexPolicyTestUser(t, common.RoleCommonUser)
 	input := codexPolicyTestInput(user.Id, "separate-bans", time.Now().Unix())
-	input.AccountBanEnabled, input.IPBlockEnabled, input.BanAfter = true, true, 1
+	input.AccountBanEnabled, input.DeviceBlockEnabled, input.BanAfter = true, true, 1
 	_, err := ApplyCodexPolicyDecision(input)
 	require.NoError(t, err)
 	require.NoError(t, user.DisableByAdministrator())
@@ -272,7 +272,7 @@ func TestPolicyIPOnlyReleaseAndManualAccountDisableRemainIndependent(t *testing.
 	require.NoError(t, err)
 	assert.False(t, detail.PolicyDisabled)
 	request := CodexPolicyRelease{UserID: user.Id, StateRevision: &detail.State.Revision, UserAuthVersion: detail.UserAuthVersion,
-		IPs: []CodexPolicyIPRelease{{IP: "::ffff:" + input.Decision.ClientIP, DecisionID: input.Decision.DecisionID}}, RestoreAccount: true, Reason: "reviewed"}
+		Devices: []CodexPolicyDeviceRelease{{InstallationID: input.Decision.InstallationID, DecisionID: input.Decision.DecisionID}}, RestoreAccount: true, Reason: "reviewed"}
 	require.ErrorIs(t, ReleaseCodexPolicyRestrictions(request, 99), ErrAccountNotPolicyDisabled)
 	request.RestoreAccount = false
 	require.NoError(t, ReleaseCodexPolicyRestrictions(request, 99))
@@ -280,7 +280,7 @@ func TestPolicyIPOnlyReleaseAndManualAccountDisableRemainIndependent(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, common.UserStatusDisabled, detail.UserStatus)
 	assert.Equal(t, int64(1), detail.ActiveStrikes)
-	rows, total, err := ListCodexPolicyIPBlocks(input.Decision.ClientIP, user.Id, "revoked", 0, 50, time.Now().Unix())
+	rows, total, err := ListCodexPolicyDeviceBlocks(input.Decision.InstallationID, user.Id, "revoked", 0, 50, time.Now().Unix())
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
 	require.Len(t, rows, 1)
@@ -288,26 +288,26 @@ func TestPolicyIPOnlyReleaseAndManualAccountDisableRemainIndependent(t *testing.
 	assert.Equal(t, input.Decision.RequestID, rows[0].RequestID)
 }
 
-func TestPolicySharedIPNewDecisionAndDeletedUserRelease(t *testing.T) {
+func TestPolicySharedDeviceNewDecisionAndDeletedUserRelease(t *testing.T) {
 	truncateTables(t)
 	first := createCodexPolicyTestUser(t, common.RoleCommonUser)
 	second := createCodexPolicyTestUser(t, common.RoleCommonUser)
 	input := codexPolicyTestInput(first.Id, "shared-first", time.Now().Unix())
-	input.IPBlockEnabled, input.BanAfter = true, 1
+	input.DeviceBlockEnabled, input.BanAfter = true, 1
 	_, err := ApplyCodexPolicyDecision(input)
 	require.NoError(t, err)
-	old := CodexPolicyRelease{UserID: first.Id, IPs: []CodexPolicyIPRelease{{IP: input.Decision.ClientIP, DecisionID: input.Decision.DecisionID}}, Reason: "reviewed"}
+	old := CodexPolicyRelease{UserID: first.Id, Devices: []CodexPolicyDeviceRelease{{InstallationID: input.Decision.InstallationID, DecisionID: input.Decision.DecisionID}}, Reason: "reviewed"}
 	input.Decision.UserID, input.Decision.DecisionID = second.Id, "shared-second"
 	_, err = ApplyCodexPolicyDecision(input)
 	require.NoError(t, err)
 	require.ErrorIs(t, ReleaseCodexPolicyRestrictions(old, 99), ErrPolicyRestrictionsChanged)
-	blocked, err := IsCodexPolicyIPBlocked(input.Decision.ClientIP, time.Now())
+	blocked, err := IsCodexPolicyDeviceBlocked(input.Decision.InstallationID, time.Now())
 	require.NoError(t, err)
 	assert.True(t, blocked)
 	require.NoError(t, DB.Unscoped().Delete(&second).Error)
-	current := CodexPolicyRelease{UserID: second.Id, IPs: []CodexPolicyIPRelease{{IP: input.Decision.ClientIP, DecisionID: input.Decision.DecisionID}}, Reason: "deleted user IP review"}
+	current := CodexPolicyRelease{UserID: second.Id, Devices: []CodexPolicyDeviceRelease{{InstallationID: input.Decision.InstallationID, DecisionID: input.Decision.DecisionID}}, Reason: "deleted user device review"}
 	require.NoError(t, ReleaseCodexPolicyRestrictions(current, 99))
-	blocked, err = IsCodexPolicyIPBlocked(input.Decision.ClientIP, time.Now())
+	blocked, err = IsCodexPolicyDeviceBlocked(input.Decision.InstallationID, time.Now())
 	require.NoError(t, err)
 	assert.False(t, blocked)
 }
@@ -316,13 +316,13 @@ func TestPolicyReleaseRacingNewDecisionCannotRemoveNewBan(t *testing.T) {
 	truncateTables(t)
 	user := createCodexPolicyTestUser(t, common.RoleCommonUser)
 	input := codexPolicyTestInput(user.Id, "concurrent-initial", time.Now().Unix())
-	input.AccountBanEnabled, input.IPBlockEnabled, input.BanAfter = true, true, 1
+	input.AccountBanEnabled, input.DeviceBlockEnabled, input.BanAfter = true, true, 1
 	_, err := ApplyCodexPolicyDecision(input)
 	require.NoError(t, err)
 	snapshot, err := GetCodexPolicyRestrictions(user.Id, input.WindowSeconds, time.Now().Unix())
 	require.NoError(t, err)
 	release := CodexPolicyRelease{UserID: user.Id, StateRevision: &snapshot.State.Revision, UserAuthVersion: snapshot.UserAuthVersion,
-		IPs: []CodexPolicyIPRelease{{IP: input.Decision.ClientIP, DecisionID: input.Decision.DecisionID}}, RestoreAccount: true, Reason: "reviewed"}
+		Devices: []CodexPolicyDeviceRelease{{InstallationID: input.Decision.InstallationID, DecisionID: input.Decision.DecisionID}}, RestoreAccount: true, Reason: "reviewed"}
 	input.Decision.DecisionID = "concurrent-new"
 	start := make(chan struct{})
 	decisionDone, releaseDone := make(chan error, 1), make(chan error, 1)
@@ -333,14 +333,14 @@ func TestPolicyReleaseRacingNewDecisionCannotRemoveNewBan(t *testing.T) {
 	if err := <-releaseDone; err != nil {
 		require.ErrorIs(t, err, ErrPolicyRestrictionsChanged)
 	}
-	blocked, err := IsCodexPolicyIPBlocked(input.Decision.ClientIP, time.Now())
+	blocked, err := IsCodexPolicyDeviceBlocked(input.Decision.InstallationID, time.Now())
 	require.NoError(t, err)
 	assert.True(t, blocked, "the new ban must survive either ordering")
 	require.NoError(t, DB.First(&user, user.Id).Error)
 	assert.Equal(t, common.UserStatusDisabled, user.Status)
 }
 
-func TestPolicyLegacyIPMigrationAndReleaseSurviveRestart(t *testing.T) {
+func TestPolicyLegacyIPHistorySurviveRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy-upgrade.db")
 	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
 	require.NoError(t, err)
@@ -354,7 +354,7 @@ func TestPolicyLegacyIPMigrationAndReleaseSurviveRestart(t *testing.T) {
 	require.NoError(t, db.Table("codex_policy_ip_blocks").AutoMigrate(&legacy))
 	require.NoError(t, db.Table("codex_policy_ip_blocks").Create(&legacy).Error)
 	for range 2 {
-		require.NoError(t, db.AutoMigrate(&User{}, &CodexPolicyIPBlock{}, &CodexPolicyUserState{}, &CodexPolicyRestrictionEvent{}))
+		require.NoError(t, db.AutoMigrate(&User{}, &CodexPolicyIPBlock{}, &CodexPolicyDeviceBlock{}, &CodexPolicyUserState{}, &CodexPolicyRestrictionEvent{}))
 	}
 	oldDB := DB
 	DB = db
@@ -362,19 +362,18 @@ func TestPolicyLegacyIPMigrationAndReleaseSurviveRestart(t *testing.T) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	blocked, err := IsCodexPolicyIPBlocked("2001:0db8:0:0:0:0:0:1", time.Now())
-	require.NoError(t, err)
-	assert.True(t, blocked, "new revoked fields must default to zero for old rows")
-	require.NoError(t, ReleaseCodexPolicyRestrictions(CodexPolicyRelease{UserID: 15, IPs: []CodexPolicyIPRelease{{IP: legacy.IP, DecisionID: legacy.DecisionID}}, Reason: "reviewed after upgrade"}, 99))
 	require.NoError(t, sqlDB.Close())
 	DB, err = gorm.Open(sqlite.Open(path), &gorm.Config{})
 	require.NoError(t, err)
 	reopened, err := DB.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
-	blocked, err = IsCodexPolicyIPBlocked(legacy.IP, time.Now())
-	require.NoError(t, err)
-	assert.False(t, blocked, "revocation must persist without local caches")
+	var history CodexPolicyIPBlock
+	require.NoError(t, DB.Where("ip = ?", legacy.IP).First(&history).Error)
+	assert.Equal(t, legacy.DecisionID, history.DecisionID)
+	var count int64
+	require.NoError(t, DB.Model(&CodexPolicyDeviceBlock{}).Count(&count).Error)
+	assert.Zero(t, count)
 }
 
 var codexPolicyTestSequence atomic.Int64
@@ -395,7 +394,7 @@ func codexPolicyTestInput(userID int, decisionID string, createdAt int64) CodexP
 	return CodexPolicyDecisionInput{
 		Decision: CodexPolicyDecision{
 			DecisionID: decisionID, RequestID: "req_policy", UserID: userID,
-			ClientIP: "203.0.113.42", PlatformID: "newapi", ChannelID: 7,
+			ClientIP: "203.0.113.42", InstallationID: "93fbeba1-f721-4ad7-aeca-d09ade763ffe", PlatformID: "newapi", ChannelID: 7,
 			Action: "block", Profile: "strict", ReasonCode: CodexPolicyReasonUpstreamCyberPolicy,
 			Severity: "high", StrikeEligible: true, RuleVersion: "0123456789abcdef",
 			EvidenceSHA256:   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -403,4 +402,26 @@ func codexPolicyTestInput(userID int, decisionID string, createdAt int64) CodexP
 		},
 		AuditEnabled: true, StrikeEnabled: true, BanAfter: 2, WindowSeconds: 3600,
 	}
+}
+
+func TestUnattributedCYBStillAppliesAccountPenalty(t *testing.T) {
+	truncateTables(t)
+	user := createCodexPolicyTestUser(t, common.RoleCommonUser)
+	input := codexPolicyTestInput(user.Id, "unattributed", time.Now().Unix())
+	input.BanAfter, input.AccountBanEnabled, input.DeviceBlockEnabled = 1, true, true
+	input.Decision.InstallationID = ""
+	result, err := ApplyCodexPolicyDecision(input)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, result.StrikeCount)
+	assert.True(t, result.AccountBanned)
+	assert.False(t, result.DeviceBlocked)
+}
+
+func TestUserLogHidesHistoricalCodexReadTimeout(t *testing.T) {
+	const cause = "SIWC upstream connection inactive: no data received before idle timeout"
+	logs := []*Log{{Type: LogTypeError, Content: cause, Other: `{"admin_info":{"debug":"SIWC"},"stream_status":{"end_error":"` + cause + `","errors":["another error","` + cause + `"]}}`}}
+	formatUserLogs(logs, 0)
+	assert.Equal(t, "上游响应超时，请稍后重试。", logs[0].Content)
+	assert.NotContains(t, logs[0].Other, "SIWC")
+	assert.Contains(t, logs[0].Other, "another error")
 }

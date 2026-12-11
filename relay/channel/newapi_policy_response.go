@@ -218,7 +218,7 @@ func applyVerifiedNewAPIPolicyDecision(c *gin.Context, decision newAPIPolicyDeci
 	result, err := model.ApplyCodexPolicyDecision(model.CodexPolicyDecisionInput{
 		Decision: model.CodexPolicyDecision{
 			DecisionID: decision.DecisionID, RequestID: decision.RequestID,
-			UserID: requestContext.UserID, ClientIP: requestContext.ClientIP,
+			UserID: requestContext.UserID, ClientIP: requestContext.ClientIP, InstallationID: requestContext.InstallationID,
 			PlatformID: requestContext.PlatformID, ChannelID: requestContext.ChannelID,
 			Action: decision.Action, Profile: decision.Profile, ReasonCode: decision.ReasonCode,
 			Severity: decision.Severity, StrikeEligible: decision.StrikeEligible,
@@ -226,18 +226,18 @@ func applyVerifiedNewAPIPolicyDecision(c *gin.Context, decision newAPIPolicyDeci
 			SignatureVersion: newAPIPolicyDecisionSignatureVersion, CreatedAt: time.Now().Unix(),
 		},
 		AuditEnabled: enforcement.AuditEnabled, StrikeEnabled: enforcement.StrikeEnabled,
-		AccountBanEnabled: enforcement.AccountBanEnabled, IPBlockEnabled: enforcement.IPBlockEnabled,
+		AccountBanEnabled: enforcement.AccountBanEnabled, DeviceBlockEnabled: enforcement.DeviceBlockEnabled,
 		BanAfter: enforcement.BanAfter, WindowSeconds: enforcement.WindowSeconds,
 	})
 	if err != nil {
 		logger.LogError(c, "failed to persist verified Codex2API policy decision: "+err.Error())
 		return NewAPIPolicyWebSocketResult{Verified: true}
 	}
-	logger.LogWarn(c, fmt.Sprintf("verified Codex2API policy decision decision_id=%s reason=%s strike_count=%d duplicate=%t protected=%t account_banned=%t ip_blocked=%t",
-		decision.DecisionID, decision.ReasonCode, result.StrikeCount, result.Duplicate, result.Protected, result.AccountBanned, result.IPBlocked))
+	logger.LogWarn(c, fmt.Sprintf("verified Codex2API policy decision decision_id=%s reason=%s strike_count=%d duplicate=%t protected=%t account_banned=%t device_blocked=%t",
+		decision.DecisionID, decision.ReasonCode, result.StrikeCount, result.Duplicate, result.Protected, result.AccountBanned, result.DeviceBlocked))
 	return NewAPIPolicyWebSocketResult{
 		Verified:  true,
-		Terminate: result.AccountBanned || result.IPBlocked,
+		Terminate: result.AccountBanned || result.DeviceBlocked,
 	}
 }
 
