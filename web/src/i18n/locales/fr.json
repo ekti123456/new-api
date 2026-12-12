@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Extra model multiplier": "Coefficient supplémentaire du modèle",
+    "Before model multiplier": "Prix avant application du coefficient",
+    "Prices include the model multiplier": "Les prix incluent le coefficient du modèle",
+    "Depends on request": "Selon la requête",
     "♾️ Persistent": "♾️ Persistant",
     "Original top-level effort": "Effort initial de premier niveau",
     "CYB review": "Vérification CYB",

@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Extra model multiplier": "モデル追加倍率",
+    "Before model multiplier": "倍率適用前の単価",
+    "Prices include the model multiplier": "表示価格にモデル追加倍率を適用済み",
+    "Depends on request": "リクエストによる",
     "♾️ Persistent": "♾️ 継続",
     "Original top-level effort": "元のトップレベルの推論強度",
     "CYB review": "CYB 審査",

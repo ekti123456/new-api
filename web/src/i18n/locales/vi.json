@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Extra model multiplier": "Hệ số bổ sung của mô hình",
+    "Before model multiplier": "Đơn giá trước khi nhân hệ số",
+    "Prices include the model multiplier": "Đơn giá đã bao gồm hệ số mô hình",
+    "Depends on request": "Tùy theo yêu cầu",
     "♾️ Persistent": "♾️ Liên tục",
     "Original top-level effort": "Mức suy luận cấp cao nhất ban đầu",
     "CYB review": "Kiểm tra CYB",

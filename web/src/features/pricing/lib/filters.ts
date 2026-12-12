@@ -18,12 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   SORT_OPTIONS,
+  TOKEN_UNIT_DIVISORS,
   FILTER_ALL,
   QUOTA_TYPES,
   QUOTA_TYPE_VALUES,
   ENDPOINT_TYPES,
 } from '../constants'
-import type { PricingModel } from '../types'
+import type { PricingModel, TokenUnit } from '../types'
+import { getMarketplacePricing, isDynamicPricingModel } from './dynamic-price'
+import { getDisplayGroupRatio } from './model-helpers'
 
 // ----------------------------------------------------------------------------
 // Filter Utilities
@@ -101,8 +104,22 @@ export function filterByEndpointType(
 /**
  * Get model price for sorting
  */
-function getModelPrice(model: PricingModel): number {
-  return model.quota_type === 0 ? model.model_ratio : model.model_price || 0
+function getModelPrice(
+  model: PricingModel,
+  group: string | undefined,
+  tokenUnit: TokenUnit
+): number | null {
+  const ratio = getDisplayGroupRatio(model, group)
+  if (isDynamicPricingModel(model)) {
+    const { tiers, modelMultiplier } = getMarketplacePricing(model)
+    const input = Number(tiers[0]?.inputPrice)
+    if (modelMultiplier === null || !Number.isFinite(input)) return null
+    return (input * modelMultiplier * ratio) / TOKEN_UNIT_DIVISORS[tokenUnit]
+  }
+  if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
+    return (model.model_price ?? 0) * ratio
+  }
+  return (model.model_ratio * 2 * ratio) / TOKEN_UNIT_DIVISORS[tokenUnit]
 }
 
 /**
@@ -110,7 +127,9 @@ function getModelPrice(model: PricingModel): number {
  */
 export function sortModels(
   models: PricingModel[],
-  sortBy: string
+  sortBy: string,
+  group?: string,
+  tokenUnit: TokenUnit = 'M'
 ): PricingModel[] {
   const sorted = [...models]
 
@@ -121,11 +140,20 @@ export function sortModels(
       )
       break
     case SORT_OPTIONS.PRICE_LOW:
-      sorted.sort((a, b) => getModelPrice(a) - getModelPrice(b))
+    case SORT_OPTIONS.PRICE_HIGH: {
+      const direction = sortBy === SORT_OPTIONS.PRICE_LOW ? 1 : -1
+      // Parse each expression once per sort. Unknown prices stay at the end.
+      const prices = new Map(
+        models.map((model) => {
+          const price = getModelPrice(model, group, tokenUnit)
+          return [model, price === null ? Infinity : direction * price]
+        })
+      )
+      sorted.sort(
+        (a, b) => (prices.get(a) ?? Infinity) - (prices.get(b) ?? Infinity)
+      )
       break
-    case SORT_OPTIONS.PRICE_HIGH:
-      sorted.sort((a, b) => getModelPrice(b) - getModelPrice(a))
-      break
+    }
   }
 
   return sorted
@@ -144,6 +172,7 @@ export function filterAndSortModels(
     endpointType: string
     tag: string
     sortBy: string
+    tokenUnit?: TokenUnit
   }
 ): PricingModel[] {
   let result = filterBySearch(models, filters.search)
@@ -152,7 +181,7 @@ export function filterAndSortModels(
   result = filterByQuotaType(result, filters.quotaType)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
-  result = sortModels(result, filters.sortBy)
+  result = sortModels(result, filters.sortBy, filters.group, filters.tokenUnit)
 
   return result
 }
@@ -183,7 +212,7 @@ export function extractAllTags(models: PricingModel[]): string[] {
     }
   })
 
-  return Array.from(tagSet).sort((a, b) => a.localeCompare(b))
+  return [...tagSet].sort((a, b) => a.localeCompare(b))
 }
 
 /**

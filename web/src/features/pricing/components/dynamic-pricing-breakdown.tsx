@@ -47,8 +47,14 @@ import {
   matchBillingRuleGroups,
   type RequestRuleMatch,
 } from '../lib/billing-rule-match'
+import {
+  formatDynamicUnitPrice,
+  type DynamicPricingSummary,
+} from '../lib/dynamic-price'
 
 type DynamicPricingBreakdownProps = {
+  /** Use only public tiers and the remaining request rules in the model square. */
+  marketplace?: DynamicPricingSummary
   billingExpr: string | null | undefined
   hideTiers?: boolean
   showMatchedTierOnly?: boolean
@@ -168,6 +174,7 @@ function describeGroup(
 }
 
 export function DynamicPricingBreakdown({
+  marketplace,
   billingExpr,
   hideTiers = false,
   showMatchedTierOnly = false,
@@ -197,6 +204,12 @@ export function DynamicPricingBreakdown({
     matchedTierLabel ?? undefined
   )
   const { tiers, ruleGroups } = useMemo(() => {
+    if (marketplace) {
+      return {
+        tiers: marketplace.tiers,
+        ruleGroups: matchBillingRuleGroups(marketplace.requestRules),
+      }
+    }
     const split = splitBillingExprAndRequestRules(expr)
     const parsedTiers = parseTiersFromExpr(split.billingExpr)
     const parsedRules = tryParseRequestRuleExpr(split.requestRuleExpr || '')
@@ -220,6 +233,7 @@ export function DynamicPricingBreakdown({
       ruleGroups: matchBillingRuleGroups(parsedRules || [], requestRuleMatches),
     }
   }, [
+    marketplace,
     expr,
     matchedTierLabel,
     normalizedMatchedTierLabel,
@@ -257,6 +271,15 @@ export function DynamicPricingBreakdown({
           {expr}
         </code>
       </section>
+    )
+  }
+
+  function formatTierPrice(value: number): string {
+    if (!marketplace) return `${symbol}${(value * rate).toFixed(4)}`
+    if (marketplace.modelMultiplier === null) return '-'
+    return formatDynamicUnitPrice(
+      value * marketplace.modelMultiplier,
+      marketplace.options
     )
   }
 
@@ -348,9 +371,7 @@ export function DynamicPricingBreakdown({
                               compact ? 'text-xs' : 'text-sm font-semibold'
                             )}
                           >
-                            {value > 0
-                              ? `${symbol}${(value * rate).toFixed(4)}`
-                              : '-'}
+                            {value > 0 ? formatTierPrice(value) : '-'}
                           </div>
                         </div>
                       )
@@ -438,7 +459,7 @@ export function DynamicPricingBreakdown({
                   )
                   return value > 0 ? (
                     <span className={cn(!compact && 'font-semibold')}>
-                      {`${symbol}${(value * rate).toFixed(4)}`}
+                      {formatTierPrice(value)}
                     </span>
                   ) : (
                     '-'

@@ -153,6 +153,7 @@ export function useFilters(models: PricingModel[]) {
       quotaType: quotaTypeFilter,
       endpointType: endpointTypeFilter,
       tag: tagFilter,
+      tokenUnit,
       sortBy,
     })
   }, [
@@ -163,6 +164,7 @@ export function useFilters(models: PricingModel[]) {
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
+    tokenUnit,
     sortBy,
   ])
 

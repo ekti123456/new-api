@@ -22,11 +22,14 @@ import { TOKEN_UNIT_DIVISORS } from '../constants'
 import type { PricingModel, TokenUnit } from '../types'
 import {
   BILLING_PRICING_VARS,
+  MATCH_EQ,
+  SOURCE_PARAM,
   parseTiersFromExpr,
   splitBillingExprAndRequestRules,
   tryParseRequestRuleExpr,
   type BillingVar,
   type ParsedTier,
+  type RequestRuleGroup,
 } from './billing-expr'
 import { getDisplayGroupRatio } from './model-helpers'
 
@@ -45,14 +48,20 @@ export type DynamicPriceEntry = {
   shortLabel: string
   value: number
   formatted: string
+  original?: string
   variable: BillingVar
 }
 
-export type DynamicPricingSummary = {
+type MarketplacePricing = {
   tiers: ParsedTier[]
+  modelMultiplier: number | null
+  requestRules: RequestRuleGroup[]
+}
+
+export type DynamicPricingSummary = MarketplacePricing & {
+  options: DynamicPriceOptions
   tier: ParsedTier | null
   tierCount: number
-  hasRequestRules: boolean
   isSpecialExpression: boolean
   rawExpression: string
   entries: DynamicPriceEntry[]
@@ -110,37 +119,88 @@ export function formatDynamicUnitPrice(
   })
 }
 
-export function getDynamicPricingTiers(model: PricingModel): ParsedTier[] {
-  if (!isDynamicPricingModel(model)) return []
-  const { billingExpr } = splitBillingExprAndRequestRules(
-    model.billing_expr || ''
-  )
-  const tiers = parseTiersFromExpr(billingExpr)
+// Only the marketplace knows the proposed request model. Never infer historical
+// matches from it, or evaluate request headers, time or service tiers here.
+export function getMarketplacePricing(model: PricingModel): MarketplacePricing {
+  const unknown = { tiers: [], modelMultiplier: null, requestRules: [] }
+  const raw = model.billing_expr?.trim()
+  if (!raw) return unknown
+
+  // Normalize compact operator spacing for the shared parser. Skip quoted
+  // strings and preserve exponents such as 1e+3. A top-level ternary can
+  // attach a multiplier to only one branch, so never lift it to all tiers.
+  let depth = 0
+  let branchOnly = false
+  const expression = raw
+    .replace(/^v1:\s*/, '')
+    .replaceAll(
+      /"(?:[^"\\]|\\.)*"|[()]|\s*(==|&&|\*|\?|:|\+(?=\s*[a-z]))\s*/g,
+      (token, operator: string | undefined) => {
+        if (token === '(') depth++
+        if (token === ')') depth--
+        if (operator === '?' && depth === 0) branchOnly = true
+        return operator ? ` ${operator} ` : token
+      }
+    )
+
+  const { billingExpr, requestRuleExpr } =
+    splitBillingExprAndRequestRules(expression)
+  const groups = tryParseRequestRuleExpr(requestRuleExpr)
+  if (
+    !groups ||
+    /\bparam\s*\(/.test(billingExpr) ||
+    (branchOnly && groups.length > 0)
+  ) {
+    return unknown
+  }
+
+  let tiers = parseTiersFromExpr(billingExpr)
   if (model.hide_tiered_pricing) {
     const fallback = tiers.at(-1)
-    return fallback && fallback.conditions.length === 0 ? [fallback] : []
+    tiers = fallback && fallback.conditions.length === 0 ? [fallback] : []
   }
-  return tiers
-}
+  if (!tiers.length) return unknown
 
-export function hasDynamicRequestRules(model: PricingModel): boolean {
-  if (!isDynamicPricingModel(model)) return false
-  const { requestRuleExpr } = splitBillingExprAndRequestRules(
-    model.billing_expr || ''
-  )
-  return Boolean(tryParseRequestRuleExpr(requestRuleExpr || '')?.length)
+  let modelMultiplier = 1
+  const requestRules: RequestRuleGroup[] = []
+  for (const group of groups) {
+    if (
+      !group.conditions.every(
+        (condition) =>
+          condition.source === SOURCE_PARAM &&
+          condition.path === 'model' &&
+          condition.mode === MATCH_EQ
+      )
+    ) {
+      requestRules.push(group)
+      continue
+    }
+    if (
+      group.conditions.every(
+        (condition) => condition.value === model.model_name
+      )
+    ) {
+      modelMultiplier *= Number(group.multiplier)
+      if (!Number.isFinite(modelMultiplier) || modelMultiplier < 0) {
+        return unknown
+      }
+    }
+  }
+  return { tiers, modelMultiplier, requestRules }
 }
 
 export function getDynamicPriceEntries(
   tier: ParsedTier | null,
-  options: DynamicPriceOptions
+  options: DynamicPriceOptions,
+  modelMultiplier: number | null
 ): DynamicPriceEntry[] {
-  if (!tier) return []
+  if (!tier || modelMultiplier === null) return []
 
   return BILLING_PRICING_VARS.flatMap((variable) => {
     if (!variable.field) return []
-    const value = Number(tier[variable.field])
-    if (!Number.isFinite(value) || value <= 0) return []
+    const base = Number(tier[variable.field])
+    const value = base * modelMultiplier
+    if (!Number.isFinite(value) || base <= 0) return []
 
     return [
       {
@@ -150,6 +210,10 @@ export function getDynamicPriceEntries(
         shortLabel: variable.shortLabel,
         value,
         formatted: formatDynamicUnitPrice(value, options),
+        original:
+          modelMultiplier !== 1
+            ? formatDynamicUnitPrice(base, options)
+            : undefined,
         variable,
       },
     ]
@@ -167,16 +231,19 @@ export function getDynamicPricingSummary(
 ): DynamicPricingSummary | null {
   if (!isDynamicPricingModel(model)) return null
 
-  const tiers = getDynamicPricingTiers(model)
+  const pricing = getMarketplacePricing(model)
+  const { tiers, modelMultiplier } = pricing
   const tier = tiers[0] || null
-  const entries = getDynamicPriceEntries(tier, options)
-  const rawExpression = model.billing_expr || ''
+  const entries = getDynamicPriceEntries(tier, options, modelMultiplier)
+  const rawExpression = model.hide_tiered_pricing
+    ? ''
+    : model.billing_expr || ''
 
   return {
-    tiers,
+    ...pricing,
+    options,
     tier,
     tierCount: model.hide_tiered_pricing ? 0 : tiers.length,
-    hasRequestRules: hasDynamicRequestRules(model),
     isSpecialExpression: rawExpression.trim().length > 0 && tiers.length === 0,
     rawExpression,
     entries,

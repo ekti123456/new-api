@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Extra model multiplier": "Дополнительный множитель модели",
+    "Before model multiplier": "Цена до применения множителя",
+    "Prices include the model multiplier": "Цены включают множитель модели",
+    "Depends on request": "Зависит от запроса",
     "♾️ Persistent": "♾️ Непрерывный",
     "Original top-level effort": "Исходный уровень рассуждения",
     "CYB review": "Проверка CYB",

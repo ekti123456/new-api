@@ -32,6 +32,7 @@ import { DEFAULT_TOKEN_UNIT } from '../constants'
 import {
   getDynamicDisplayGroupRatio,
   getDynamicPricingSummary,
+  type DynamicPricingSummary,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
 import { isTokenBasedModel } from '../lib/model-helpers'
@@ -42,6 +43,7 @@ import {
 } from '../lib/price'
 import type { PricingModel, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
+import { DynamicUnitPrice, ModelMultiplier } from './model-multiplier'
 
 // ----------------------------------------------------------------------------
 // Pricing Table Columns
@@ -68,6 +70,27 @@ export function usePricingColumns(
   } = options
 
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
+
+  // Share a single calculation across the rate, multiplier and cache cells.
+  const summaries = new Map<PricingModel, DynamicPricingSummary | null>()
+  function summaryFor(model: PricingModel) {
+    if (!summaries.has(model)) {
+      summaries.set(
+        model,
+        getDynamicPricingSummary(model, {
+          tokenUnit,
+          showRechargePrice,
+          priceRate,
+          usdExchangeRate,
+          groupRatioMultiplier: getDynamicDisplayGroupRatio(
+            model,
+            selectedGroup
+          ),
+        })
+      )
+    }
+    return summaries.get(model) ?? null
+  }
 
   return [
     // Model column
@@ -114,16 +137,7 @@ export function usePricingColumns(
       ),
       cell: ({ row }) => {
         const model = row.original
-        const dynamicSummary = getDynamicPricingSummary(model, {
-          tokenUnit,
-          showRechargePrice,
-          priceRate,
-          usdExchangeRate,
-          groupRatioMultiplier: getDynamicDisplayGroupRatio(
-            model,
-            selectedGroup
-          ),
-        })
+        const dynamicSummary = summaryFor(model)
 
         if (dynamicSummary) {
           if (dynamicSummary.isSpecialExpression) {
@@ -153,13 +167,13 @@ export function usePricingColumns(
 
           return (
             <div className='max-w-full min-w-0'>
-              <span className='font-mono text-sm tabular-nums'>
+              <span className='flex flex-wrap items-start font-mono text-sm tabular-nums'>
                 {primaryEntries.map((entry, index) => (
                   <span key={entry.key}>
                     {index > 0 && (
                       <span className='text-muted-foreground/40 mx-1'>/</span>
                     )}
-                    {stripTrailingZeros(entry.formatted)}
+                    <DynamicUnitPrice entry={entry} stacked />
                   </span>
                 ))}
               </span>
@@ -237,22 +251,23 @@ export function usePricingColumns(
       enableSorting: false,
     },
 
+    {
+      id: 'model_multiplier',
+      header: t('Extra model multiplier'),
+      cell: ({ row }) => (
+        <ModelMultiplier summary={summaryFor(row.original)} compact />
+      ),
+      size: 135,
+      enableSorting: false,
+    },
+
     // Cached price column (Vercel AI Gateway style)
     {
       id: 'cached_price',
       header: t('Cached'),
       cell: ({ row }) => {
         const model = row.original
-        const dynamicSummary = getDynamicPricingSummary(model, {
-          tokenUnit,
-          showRechargePrice,
-          priceRate,
-          usdExchangeRate,
-          groupRatioMultiplier: getDynamicDisplayGroupRatio(
-            model,
-            selectedGroup
-          ),
-        })
+        const dynamicSummary = summaryFor(model)
 
         if (dynamicSummary) {
           if (dynamicSummary.isSpecialExpression) {
@@ -273,7 +288,7 @@ export function usePricingColumns(
           return (
             <div className='max-w-full min-w-0'>
               <span className='font-mono text-sm tabular-nums'>
-                {stripTrailingZeros(cacheEntry.formatted)}
+                <DynamicUnitPrice entry={cacheEntry} stacked />
               </span>
               <div className='text-muted-foreground/50 text-[10px]'>
                 / {tokenUnitLabel}

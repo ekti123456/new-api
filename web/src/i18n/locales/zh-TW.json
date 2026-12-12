@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Extra model multiplier": "模型額外倍率",
+    "Before model multiplier": "換算前單價",
+    "Prices include the model multiplier": "單價已含模型額外倍率",
+    "Depends on request": "依請求而定",
     "♾️ Persistent": "♾️ 持續",
     "Original top-level effort": "原始頂層強度",
     "CYB review": "CYB 審查",
