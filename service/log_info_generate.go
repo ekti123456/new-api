@@ -88,9 +88,6 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 		timing.Milliseconds <= relayInfo.FirstResponseTime.Sub(relayInfo.StartTime).Milliseconds() {
 		other["upstream_first_response"] = timing
 	}
-	if relayInfo.ReasoningEffort != "" {
-		other["reasoning_effort"] = relayInfo.ReasoningEffort
-	}
 	if relayInfo.IsModelMapped {
 		other["is_model_mapped"] = true
 		other["upstream_model_name"] = relayInfo.UpstreamModelName
@@ -102,6 +99,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 
 	adminInfo := make(map[string]interface{})
+	logTurnReasoning(relayInfo, other, adminInfo)
 	if renewal := common.WindowRenewalForRequest(ctx); renewal != nil {
 		adminInfo["window_renewal"] = *renewal
 	}

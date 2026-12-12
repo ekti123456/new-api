@@ -95,3 +95,13 @@ test('long and HTML-like reported names remain escaped text with the full value 
   assert.ok(html.includes('title="Upstream reported: &lt;img'))
   assert.ok(html.includes('model'.repeat(30)))
 })
+
+test('persistent reasoning is distinct from speed and hidden without a recorded turn', () => {
+  const render = (reasoning_effort: string) =>
+    renderToStaticMarkup(
+      <ModelBadge modelName='gpt-6.3-astra' billing={{ reasoning_effort }} />
+    )
+  assert.ok(render('persistent').includes('♾️ Persistent'))
+  assert.ok(!render('disabled').includes('♾️ Persistent'))
+  assert.ok(!render('high').includes('♾️ Persistent'))
+})

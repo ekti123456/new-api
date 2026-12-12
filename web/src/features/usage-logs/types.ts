@@ -121,6 +121,7 @@ export interface LogOtherData {
   request_plugins?: RequestPluginRecordItem[]
   window_expansion?: { id: string; expanded: boolean; multiplier: number }
   admin_info?: {
+    original_reasoning_effort?: string
     request_plugins?: RequestPluginAdminStep[]
     billing_request?: {
       source: string

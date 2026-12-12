@@ -1120,12 +1120,24 @@ export function DetailsDialog(props: DetailsDialogProps) {
             label={t('Reasoning Effort')}
             value={
               <StatusBadge
-                label={other.reasoning_effort}
+                label={
+                  other.reasoning_effort === 'persistent'
+                    ? t('♾️ Persistent')
+                    : other.reasoning_effort
+                }
                 variant={reasoningEffortVariant}
                 size='sm'
                 copyable={false}
               />
             }
+          />
+        )}
+
+        {props.isAdmin && other?.admin_info?.original_reasoning_effort && (
+          <DetailRow
+            label={t('Original top-level effort')}
+            value={other.admin_info.original_reasoning_effort}
+            mono
           />
         )}
 

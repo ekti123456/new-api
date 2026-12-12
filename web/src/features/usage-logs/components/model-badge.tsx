@@ -209,6 +209,11 @@ export function ModelBadge(props: ModelBadgeProps) {
     <div className='flex min-w-0 flex-col items-start gap-0.5'>
       <ModelBadgeMapping {...props} />
       <ServiceTierBadge other={props.billing} isAdmin={props.isAdmin} />
+      {props.billing?.reasoning_effort === 'persistent' && (
+        <span className='bg-chart-4/10 text-chart-4 w-fit rounded px-1.5 py-0.5 text-[10px] font-medium'>
+          {t('♾️ Persistent')}
+        </span>
+      )}
       {responseModel && (
         <span
           className='text-muted-foreground max-w-full truncate text-[11px]'
