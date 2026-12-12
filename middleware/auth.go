@@ -472,6 +472,10 @@ func TokenAuth() func(c *gin.Context) {
 		if userCache.Role < common.RoleAdminUser && enforceCodexPolicyDeviceBlock(c) {
 			return
 		}
+		if err := userCache.LoadCYBReview(c); err != nil {
+			abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+			return
+		}
 		userCache.WriteContext(c)
 
 		userGroup := userCache.Group

@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const (
@@ -84,7 +85,11 @@ type newAPIPolicyRequestContext struct {
 
 // NewAPIPolicyConnection keeps the verified handshake binding for a persistent
 // WebSocket. Attempt recorders are renewed for every authenticated client call.
-type NewAPIPolicyConnection struct{ request newAPIPolicyRequestContext }
+type NewAPIPolicyConnection struct {
+	request      newAPIPolicyRequestContext
+	reviewFrames bool
+	nextTurn     int64
+}
 
 func CaptureNewAPIPolicyConnection(c *gin.Context) *NewAPIPolicyConnection {
 	if c == nil {
@@ -96,7 +101,22 @@ func CaptureNewAPIPolicyConnection(c *gin.Context) *NewAPIPolicyConnection {
 		return nil
 	}
 	request.ErrorAttempt, request.DispatchAttempt = nil, nil
-	return &NewAPIPolicyConnection{request: request}
+	return &NewAPIPolicyConnection{request: request, reviewFrames: c.GetBool("codex_review_frames")}
+}
+
+// ReviewFrame signs the exact outgoing create against this handshake and turn.
+func (connection *NewAPIPolicyConnection) ReviewFrame(c *gin.Context, body []byte) ([]byte, error) {
+	if connection == nil || !connection.reviewFrames {
+		return body, nil
+	}
+	enabled := common2.GetContextKeyBool(c, constant.ContextKeyCYBCodexReview)
+	canonical := fmt.Sprintf("review-frame-v1\n%s\n%d\n%t\n%x", connection.request.RequestID, connection.nextTurn, enabled, sha256.Sum256(body))
+	signature := newAPIHMAC(connection.request.Secret, canonical)
+	result, err := sjson.SetBytes(body, "__newapi_review", map[string]any{"enabled": enabled, "signature": signature})
+	if err == nil {
+		connection.nextTurn++
+	}
+	return result, err
 }
 
 func (connection *NewAPIPolicyConnection) Bind(c *gin.Context) {
@@ -120,7 +140,9 @@ type newAPIPolicyRequestContextKey struct{}
 const newAPIPolicyRequestContextGinKey = "newapi_codex2api_policy_request_context"
 
 type newAPIPolicyMeta struct {
-	IndependentRootVersion int `json:"independent_root_version,omitempty"`
+	CYBReview              bool `json:"cyb_review"`
+	ReviewFrames           bool `json:"review_frames,omitempty"`
+	IndependentRootVersion int  `json:"independent_root_version,omitempty"`
 	// Policy ancestry is signed only for lock enforcement, never account routing.
 	PolicyParentSessionID string `json:"policy_parent_session_id,omitempty"`
 	// Only the authenticated user's server-side role may enable this signed
@@ -265,6 +287,8 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	}, "\n")
 
 	meta := newAPIPolicyMeta{
+		ReviewFrames: method == http.MethodGet && c.GetBool("responses_websocket"),
+		CYBReview:    common2.GetContextKeyBool(c, constant.ContextKeyCYBCodexReview),
 		PreserveUpstreamSource: common2.GetContextKeyInt(c, constant.ContextKeyUserId) == info.UserId &&
 			common2.GetContextKeyInt(c, constant.ContextKeyUserStatus) == common2.UserStatusEnabled &&
 			common2.GetContextKeyInt(c, constant.ContextKeyUserRole) >= common2.RoleAdminUser,

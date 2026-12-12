@@ -347,7 +347,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if apiErr != nil {
 			return apiErr
 		}
-		if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
+		if err := s.writeCreate(c, payload); err != nil {
 			state.closeAfter = true
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
@@ -432,7 +432,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				s.lease.FinishDial(false)
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
-			if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
+			s.lockedPolicy = relaychannel.CaptureNewAPIPolicyConnection(c)
+			if err := s.writeCreate(c, payload); err != nil {
 				state.closeAfter = true
 				return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
@@ -451,7 +452,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					s.lockedContext[key] = value
 				}
 			}
-			s.lockedPolicy = relaychannel.CaptureNewAPIPolicyConnection(c)
 			s.registerChannelClose(channel.Id)
 			s.startTargetReader(target)
 			apiErr = nil
@@ -860,6 +860,14 @@ func (s *responsesWSSession) setTarget(target *websocket.Conn) bool {
 	return true
 }
 
+func (s *responsesWSSession) writeCreate(c *gin.Context, payload []byte) error {
+	frame, err := s.lockedPolicy.ReviewFrame(c, payload)
+	if err != nil {
+		return err
+	}
+	return s.writeTarget(websocket.TextMessage, frame)
+}
+
 func (s *responsesWSSession) writeTarget(kind int, message []byte) error {
 	s.targetWriteMu.Lock()
 	defer s.targetWriteMu.Unlock()
@@ -1047,6 +1055,8 @@ func buildResponsesWSCreateEvent(jsonData []byte, generate json.RawMessage, stre
 	event["type"] = typeData
 	// The normalized body never carries stream_id; a channel parameter
 	// override may inject one, and it must not shadow the envelope's value.
+	delete(event, "__newapi_review")
+	delete(event, "__newapi_policy_event_id")
 	delete(event, "stream_id")
 	if streamID != "" {
 		streamData, err := common.Marshal(streamID)

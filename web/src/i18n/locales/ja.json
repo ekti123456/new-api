@@ -1,5 +1,10 @@
 {
   "translation": {
+    "CYB review": "CYB 審査",
+    "First CYB": "初回の CYB",
+    "Unable to update CYB review": "CYB 審査設定を更新できませんでした",
+    "NewAPI request filter": "NewAPI リクエストフィルター",
+    "Codex2 enhanced review": "Codex2 強化審査",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

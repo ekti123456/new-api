@@ -33,6 +33,14 @@ try { ([BitConverter]::ToString($sha256.ComputeHash($bytes))).Replace('-', '').T
 
 Codex2API 的 Prompt Filter 总开关、运行模式与绑定的 `require_signed_identity` 仍需在 Codex2API 侧按部署策略配置。NewAPI 发送的 `mode`、`profile` 只是已签名审计元数据，不覆盖 Codex2API 的全局 GuardPipeline 策略。
 
+## 首次上游 CYB 后按用户加强审查
+
+新版本收到并验证明确的上游 CYB 拦截决定后，会记录首次时间，并开启该用户的「NewAPI 请求过滤」和「Codex2 加强审查」。两项独立于违规计数、封号和设备封禁。用户列表展示当前状态，root 可分别调整。后续 CYB 不覆盖人工设置。升级时用现存的上游 CYB 决定回填首次时间和初始开关。
+
+1. 先升级 Codex2，再升级 NewAPI。在 NewAPI 的「请求过滤」插件实例中启用「仅对开启 CYB 请求过滤的用户生效」。其他实例继续使用各自原有范围。
+2. 在 Codex2 的 Prompt 检查高级设置开启「独立设置本地和辅助审查范围」。本地请求规则和辅助高置信拦截各自可选「关闭」「全部请求」或「按 NewAPI 用户开关」。第三项读取同一个已签名的「Codex2 加强审查」状态；本地模式、全局执行上限、外部模型复核仍分别生效。
+3. 两端升级后建立的 Responses WebSocket 使用协商的逐帧签名；切换用户开关后，同一连接的下一次创建请求即可读取新状态。升级前建立的连接需重连。旧版或未绑定流量缺少已验证状态时，「按 NewAPI 用户开关」沿用原有本地或辅助策略。
+
 ## 管理员保留上游来源文字
 
 向匹配签名绑定的 codex2api 渠道发起请求时，NewAPI 根据服务端认证的令牌所属用户身份，自动为启用状态的管理员和 Root 用户在策略元数据中加入 `preserve_upstream_source: true`。普通用户不发送该字段。无需在 Codex 客户端加配置，也不信任客户端自报角色、请求头或正文中的同名开关。

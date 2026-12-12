@@ -59,15 +59,17 @@ const (
 	ContextKeyAutoGroupRetryIndex ContextKey = "auto_group_retry_index"
 
 	/* user related keys */
-	ContextKeyUserId      ContextKey = "id"
-	ContextKeyUserSetting ContextKey = "user_setting"
-	ContextKeyUserQuota   ContextKey = "user_quota"
-	ContextKeyUserStatus  ContextKey = "user_status"
-	ContextKeyUserRole    ContextKey = "user_role"
-	ContextKeyUserEmail   ContextKey = "user_email"
-	ContextKeyUserGroup   ContextKey = "user_group"
-	ContextKeyUsingGroup  ContextKey = "group"
-	ContextKeyUserName    ContextKey = "username"
+	ContextKeyUserId           ContextKey = "id"
+	ContextKeyUserSetting      ContextKey = "user_setting"
+	ContextKeyUserQuota        ContextKey = "user_quota"
+	ContextKeyUserStatus       ContextKey = "user_status"
+	ContextKeyCYBRequestFilter ContextKey = "cyb_request_filter"
+	ContextKeyCYBCodexReview   ContextKey = "cyb_codex_review"
+	ContextKeyUserRole         ContextKey = "user_role"
+	ContextKeyUserEmail        ContextKey = "user_email"
+	ContextKeyUserGroup        ContextKey = "user_group"
+	ContextKeyUsingGroup       ContextKey = "group"
+	ContextKeyUserName         ContextKey = "username"
 	// ContextKeyUserAgentRoutingWhitelist bypasses User-Agent channel routing
 	// for the authenticated user and leaves the request on normal dispatch.
 	ContextKeyUserAgentRoutingWhitelist ContextKey = "user_agent_routing_whitelist"

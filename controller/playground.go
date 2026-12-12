@@ -43,6 +43,10 @@ func Playground(c *gin.Context) {
 		newAPIError = types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 		return
 	}
+	if err = userCache.LoadCYBReview(c); err != nil {
+		newAPIError = types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+		return
+	}
 	userCache.WriteContext(c)
 
 	tempToken := &model.Token{

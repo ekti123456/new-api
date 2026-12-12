@@ -494,6 +494,7 @@ func dialChannelWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, han
 		}
 	}
 	targetConn, policyResponse, err := dial(c.Request.Context(), websocketURL, targetHeader)
+	c.Set("codex_review_frames", err == nil && requestContext.Secret != "" && policyResponse != nil && policyResponse.Header.Get("X-NewAPI-Review-Frames") == "v1")
 	if policyResponse != nil && policyRequest.URL != nil {
 		model.UpdateUserSessionWindowFromHeader(info.UserId, policyRequest.URL.Scheme+"://"+policyRequest.URL.Host, policyResponse.Header)
 	}

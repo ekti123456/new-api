@@ -1,5 +1,10 @@
 {
   "translation": {
+    "CYB review": "Kiểm tra CYB",
+    "First CYB": "Lần đầu ghi nhận CYB",
+    "Unable to update CYB review": "Không thể cập nhật chế độ kiểm tra CYB",
+    "NewAPI request filter": "Bộ lọc yêu cầu NewAPI",
+    "Codex2 enhanced review": "Kiểm tra nâng cao Codex2",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -120,4 +122,37 @@ func TestPolicyRestrictionAdminEndpointsRequireRootAndReleasePersistently(t *tes
 	blocked, err = model.IsCodexPolicyDeviceBlocked(block.InstallationID, time.Now())
 	require.NoError(t, err)
 	assert.True(t, blocked)
+}
+
+func TestCYBReviewAdminCanToggleOnlyEnrolledUsers(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	user := model.User{Username: "cyb-target", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "review-target"}
+	root := model.User{Username: "cyb-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AffCode: "review-root", AccessToken: common.GetPointer("cyb-root-key")}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Create(&root).Error)
+	router := gin.New()
+	router.PUT("/users/:id", middleware.RootAuth(), UpdateCYBReview)
+	change := func(field string, enabled bool) int {
+		body, err := common.Marshal(gin.H{"field": field, "enabled": enabled})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPut, "/users/"+strconv.Itoa(user.Id), bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer cyb-root-key")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Code
+	}
+	require.Equal(t, 409, change("cyb_request_filter", true))
+	require.NoError(t, db.Table("users").Where("id = ?", user.Id).Updates(map[string]any{"first_cyb_at": int64(123), "cyb_request_filter": true, "cyb_codex_review": true}).Error)
+	for _, want := range [][2]bool{{false, true}, {false, false}, {true, false}, {true, true}} {
+		require.Equal(t, 200, change("cyb_request_filter", want[0]))
+		require.Equal(t, 200, change("cyb_codex_review", want[1]))
+		require.NoError(t, db.First(&user, user.Id).Error)
+		rows := cybReviewUserRows([]*model.User{&user})
+		assert.Equal(t, want[0], rows[0].RequestFilter)
+		assert.Equal(t, want[1], rows[0].CodexReview)
+		data, err := common.Marshal(user)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "first_cyb_at")
+	}
+	require.Equal(t, 400, change("role", true))
 }

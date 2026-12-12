@@ -39,6 +39,7 @@ import {
   isUserDeleted,
 } from '../constants'
 import type { User } from '../types'
+import { CYBReviewCell } from './cyb-review-cell'
 import { DataTableRowActions } from './data-table-row-actions'
 import { UserQuotaCell } from './user-quota-cell'
 
@@ -120,6 +121,13 @@ export function useUsersColumns(): ColumnDef<User>[] {
       enableHiding: false,
       size: 220,
       meta: { mobileTitle: true },
+    },
+    {
+      id: 'cyb_review',
+      header: t('CYB review'),
+      cell: ({ row }) => <CYBReviewCell user={row.original} />,
+      enableSorting: false,
+      size: 180,
     },
     {
       accessorKey: 'status',

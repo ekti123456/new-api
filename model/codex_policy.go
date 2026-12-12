@@ -115,7 +115,8 @@ func ApplyCodexPolicyDecision(input CodexPolicyDecisionInput) (CodexPolicyDecisi
 
 		// Strike counting requires durable rows even when the optional audit
 		// display is disabled, otherwise restarts could reset enforcement.
-		if input.AuditEnabled || input.StrikeEnabled {
+		confirmedCYB := decision.Action == "block" && decision.ReasonCode == CodexPolicyReasonUpstreamCyberPolicy && user.Role < common.RoleAdminUser
+		if input.AuditEnabled || input.StrikeEnabled || confirmedCYB {
 			if err := tx.Create(&decision).Error; err != nil {
 				if isCodexPolicyDuplicateError(err) {
 					result.Duplicate = true
@@ -128,6 +129,14 @@ func ApplyCodexPolicyDecision(input CodexPolicyDecisionInput) (CodexPolicyDecisi
 		if user.Role >= common.RoleAdminUser {
 			result.Protected = true
 			return nil
+		}
+		if confirmedCYB {
+			// First enrollment owns the defaults. Later decisions cannot undo an operator's change.
+			if err := tx.Table("users").Where("id = ? AND first_cyb_at = 0", user.Id).Updates(map[string]any{
+				"first_cyb_at": decision.CreatedAt, "cyb_request_filter": true, "cyb_codex_review": true,
+			}).Error; err != nil {
+				return err
+			}
 		}
 		if !decision.StrikeCounted {
 			return nil

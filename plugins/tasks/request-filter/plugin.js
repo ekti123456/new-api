@@ -11,6 +11,11 @@ export const meta = {
   configSchema: {
     type: "object",
     properties: {
+      cyb_users_only: {
+        type: "boolean",
+        title: { en: "Only users with CYB request filtering enabled", zh: "仅对开启 CYB 请求过滤的用户生效" },
+        default: false,
+      },
       rules: {
         type: "array",
         title: { en: "Rules", zh: "规则" },

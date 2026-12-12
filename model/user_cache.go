@@ -14,6 +14,8 @@ import (
 const userCacheSchemaVersion = 4
 
 type UserBase struct {
+	freshCYBReview *cybReviewFlags
+
 	Id       int    `json:"id"`
 	Group    string `json:"group"`
 	Email    string `json:"email"`

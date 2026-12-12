@@ -1,5 +1,10 @@
 {
   "translation": {
+    "CYB review": "CYB 审查",
+    "First CYB": "首次 CYB",
+    "Unable to update CYB review": "更新 CYB 审查设置失败",
+    "NewAPI request filter": "NewAPI 请求过滤",
+    "Codex2 enhanced review": "Codex2 加强审查",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -211,7 +211,7 @@ func processNewAPIPolicyResponseWithContext(c *gin.Context, resp *http.Response,
 
 func applyVerifiedNewAPIPolicyDecision(c *gin.Context, decision newAPIPolicyDecision, requestContext newAPIPolicyRequestContext) NewAPIPolicyWebSocketResult {
 	enforcement := requestContext.Enforcement
-	if !enforcement.AuditEnabled && !enforcement.StrikeEnabled {
+	if !enforcement.AuditEnabled && !enforcement.StrikeEnabled && decision.ReasonCode != model.CodexPolicyReasonUpstreamCyberPolicy {
 		return NewAPIPolicyWebSocketResult{Verified: true}
 	}
 

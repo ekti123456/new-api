@@ -64,6 +64,7 @@ func TestApplyNewAPIPolicyHeadersSignsV1IdentityAndMetadata(t *testing.T) {
 	context.Request.Header.Set("X-NewAPI-Instance-ID", "forged-client-instance")
 	context.Request.Header.Set("X-Codex-Installation-Id", "device-42")
 	common2.SetContextKey(context, constant.ContextKeyUserName, "policy-user")
+	common2.SetContextKey(context, constant.ContextKeyCYBCodexReview, true)
 
 	body := []byte(`{"model":"gpt-5","input":"hello"}`)
 	upstreamRequest, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:18095/v1/responses?upstream=true", bytes.NewReader(body))
@@ -108,6 +109,7 @@ func TestApplyNewAPIPolicyHeadersSignsV1IdentityAndMetadata(t *testing.T) {
 	require.NoError(t, common2.Unmarshal(metaJSON, &meta))
 	assert.Equal(t, binding.PlatformID, meta.PlatformID)
 	assert.Equal(t, "trusted-server-instance", meta.InstanceID)
+	assert.True(t, meta.CYBReview)
 	assert.Equal(t, "policy-user", meta.UserName)
 	assert.Equal(t, binding.Profile, meta.Profile)
 	assert.Equal(t, binding.Mode, meta.Mode)
@@ -1554,5 +1556,25 @@ func TestNewAPIPolicyConnectionAttributesEachDeviceDecisionToItsOwnFrame(t *test
 		v, ok := frame.Get(newAPIPolicyRequestContextGinKey)
 		require.True(t, ok)
 		require.Equal(t, id, v.(newAPIPolicyRequestContext).InstallationID)
+	}
+}
+
+func TestCYBReviewFrameTracksEachRequest(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	conn := NewAPIPolicyConnection{reviewFrames: true, request: newAPIPolicyRequestContext{Secret: "test-binding", RequestID: "request-7"}}
+	body := []byte(`{"type":"response.create","input":"test"}`)
+	for i, expected := range []string{"e60f9553a046ee4506cfa3cd9d3ee11a8c7f010a5f3957d5766cc4a7e9c73ff7", "d20d3e3d242b0b319b7293696c7bd7c4f76da6c3294afa2af593580610625fd4", "fc9fdd55585d0c75cd4986364cf76b62858b29d27817aadeb1588c9bc7899346"} {
+		common2.SetContextKey(c, constant.ContextKeyCYBCodexReview, i == 1)
+		signed, err := conn.ReviewFrame(c, body)
+		require.NoError(t, err)
+		var result struct {
+			Review struct {
+				Signature string
+				Enabled   bool
+			} `json:"__newapi_review"`
+		}
+		require.NoError(t, common2.Unmarshal(signed, &result))
+		assert.Equal(t, expected, result.Review.Signature)
+		assert.Equal(t, i == 1, result.Review.Enabled)
 	}
 }

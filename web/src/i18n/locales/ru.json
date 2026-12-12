@@ -1,5 +1,10 @@
 {
   "translation": {
+    "CYB review": "Проверка CYB",
+    "First CYB": "Первое событие CYB",
+    "Unable to update CYB review": "Не удалось обновить настройки проверки CYB",
+    "NewAPI request filter": "Фильтр запросов NewAPI",
+    "Codex2 enhanced review": "Усиленная проверка Codex2",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

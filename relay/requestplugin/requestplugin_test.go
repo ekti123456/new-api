@@ -2141,3 +2141,19 @@ func TestMasterSwitchOffKeepsRequestProcessing(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"model":"gpt","messages":[],"patched":true}`, string(stored))
 }
+
+func TestCYBReviewOnlyFiltersConfiguredInstances(t *testing.T) {
+	const instances = `[{"id":"limited","plugin":"request-filter","global":true,"enabled":true,"config":{"cyb_users_only":true,"reject":"ingress"}},{"id":"always","plugin":"request-filter","global":true,"enabled":true,"config":{}}]`
+	setupPlugins(t, instances)
+	_, err := jsplugin.DefaultRegistry.Register(strings.Replace(stagePlugin, `key: "rp-stages"`, `key: "request-filter"`, 1), jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister("request-filter") })
+	call := Call{Stage: StageIngress, Body: []byte(`{"input":"test"}`)}
+	ordinary := requestPlan(false).Run(context.Background(), call)
+	require.Nil(t, ordinary.Rejected)
+	require.Len(t, ordinary.Steps, 1)
+	assert.Equal(t, "always", ordinary.Steps[0].Instance)
+	flagged := requestPlan(true).Run(context.Background(), call)
+	require.NotNil(t, flagged.Rejected)
+	assert.Equal(t, "limited", flagged.Rejected.Instance)
+}

@@ -107,6 +107,10 @@ func NewPlan() *Plan {
 	return newPlanOf(request_plugin_setting.GetInstances())
 }
 
+func requestPlan(cybFilter bool) *Plan {
+	return newPlanForUser(request_plugin_setting.GetInstances(), cybFilter)
+}
+
 // unloadedPlugins maps the key of each plugin the last plugin sync found
 // enabled and active but could not load to its load error.
 var unloadedPlugins atomic.Pointer[map[string]string]
@@ -138,10 +142,14 @@ func unavailablePlugin(key string) (string, bool) {
 
 // newPlanOf is the plan of instances, in their order.
 func newPlanOf(instances []request_plugin_setting.Instance) *Plan {
+	return newPlanForUser(instances, true)
+}
+
+func newPlanForUser(instances []request_plugin_setting.Instance, cybFilter bool) *Plan {
 	var plan *Plan
 	var plugins map[string]*jsplugin.LoadedPlugin
 	for _, instance := range instances {
-		if !instance.Enabled {
+		if !instance.Enabled || (!cybFilter && instance.Plugin == "request-filter" && gjson.GetBytes(instance.Config, "cyb_users_only").Bool()) {
 			continue
 		}
 		if plugins == nil {

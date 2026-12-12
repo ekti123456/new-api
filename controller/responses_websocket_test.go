@@ -342,7 +342,11 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 			return
 		}
-		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		replyHeaders := http.Header{}
+		if r.Header.Get("X-NewAPI-Signature") != "" {
+			replyHeaders.Set("X-NewAPI-Review-Frames", "v1")
+		}
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, replyHeaders)
 		if !assert.NoError(t, err) {
 			return
 		}
@@ -716,4 +720,40 @@ func (fixture *responsesWSBillingTest) closeAndWait(t *testing.T) {
 	}
 	// Health classification is synchronous at the request boundary; only the
 	// Redis write is asynchronous, see waitPerfCounters.
+}
+
+func TestResponsesWebSocketRefreshesCYBReviewOnSameConnection(t *testing.T) {
+	flags := make(chan bool, 3)
+	fixture := newResponsesWSBillingTest(t, `tier("base", p * 2)`, func(ws *websocket.Conn, _ *http.Request) {
+		for turn := 0; ; turn++ {
+			_, body, err := ws.ReadMessage()
+			if err != nil {
+				return
+			}
+			var frame struct {
+				Review *struct {
+					Enabled   bool
+					Signature string
+				} `json:"__newapi_review"`
+			}
+			if !assert.NoError(t, common.Unmarshal(body, &frame)) || !assert.NotNil(t, frame.Review) || !assert.NotEmpty(t, frame.Review.Signature) {
+				return
+			}
+			flags <- frame.Review.Enabled
+			if ws.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(`{"type":"response.completed","response":{"id":"review-response-%d","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":0,"total_tokens":10}}}`, turn))) != nil {
+				return
+			}
+		}
+	})
+	t.Setenv("CODEX2API_POLICY_ENABLED", "true")
+	t.Setenv("CODEX2API_POLICY_TARGETS", fixture.channel.GetBaseURL())
+	t.Setenv("CODEX2API_POLICY_SECRET", "0123456789abcdef0123456789abcdef")
+	for _, want := range []bool{false, true, false} {
+		require.NoError(t, model.DB.Table("users").Where("id = ?", fixture.user.Id).Update("cyb_codex_review", want).Error)
+		require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"review test"}`)))
+		require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+		require.Equal(t, want, <-flags)
+	}
+	assert.EqualValues(t, 1, fixture.connections.Load())
+	fixture.closeAndWait(t)
 }

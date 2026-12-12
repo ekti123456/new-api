@@ -334,7 +334,7 @@ func GetAllUsers(c *gin.Context) {
 	model.PopulateReferralRates(users)
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(users)
+	pageInfo.SetItems(cybReviewUserRows(users))
 
 	common.ApiSuccess(c, pageInfo)
 	return
@@ -365,7 +365,7 @@ func SearchUsers(c *gin.Context) {
 	model.PopulateReferralRates(users)
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(users)
+	pageInfo.SetItems(cybReviewUserRows(users))
 	common.ApiSuccess(c, pageInfo)
 	return
 }

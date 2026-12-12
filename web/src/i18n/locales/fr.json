@@ -1,5 +1,10 @@
 {
   "translation": {
+    "CYB review": "Vérification CYB",
+    "First CYB": "Premier CYB",
+    "Unable to update CYB review": "Impossible de modifier la vérification CYB",
+    "NewAPI request filter": "Filtrage des requêtes NewAPI",
+    "Codex2 enhanced review": "Vérification renforcée Codex2",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

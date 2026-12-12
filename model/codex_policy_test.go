@@ -425,3 +425,45 @@ func TestUserLogHidesHistoricalCodexReadTimeout(t *testing.T) {
 	assert.NotContains(t, logs[0].Other, "SIWC")
 	assert.Contains(t, logs[0].Other, "another error")
 }
+
+func TestCYBReviewEnrollmentAndBackfillRespectOperatorChoice(t *testing.T) {
+	truncateTables(t)
+	user := createCodexPolicyTestUser(t, common.RoleCommonUser)
+	now := time.Now().Unix()
+	input := codexPolicyTestInput(user.Id, "review-first", now)
+	input.AuditEnabled = false
+	input.StrikeEnabled = false
+	input.Decision.StrikeEligible = false
+	_, err := ApplyCodexPolicyDecision(input)
+	require.NoError(t, err)
+	var stored User
+	require.NoError(t, DB.First(&stored, user.Id).Error)
+	require.Equal(t, now, stored.FirstCYBAt)
+	require.True(t, stored.CYBRequestFilter)
+	require.True(t, stored.CYBCodexReview)
+	require.NoError(t, DB.Table("users").Where("id = ?", user.Id).Update("cyb_request_filter", false).Error)
+	input.Decision.DecisionID = "review-second"
+	input.Decision.CreatedAt++
+	_, err = ApplyCodexPolicyDecision(input)
+	require.NoError(t, err)
+	legacy := createCodexPolicyTestUser(t, common.RoleCommonUser)
+	local := createCodexPolicyTestUser(t, common.RoleCommonUser)
+	for _, u := range []User{legacy, local} {
+		d := codexPolicyTestInput(u.Id, "history-"+u.Username, now-50).Decision
+		if u.Id == local.Id {
+			d.ReasonCode = "local_rules_warn"
+		}
+		require.NoError(t, DB.Create(&d).Error)
+	}
+	require.NoError(t, backfillCYBReview())
+	require.NoError(t, backfillCYBReview())
+	require.NoError(t, DB.First(&stored, user.Id).Error)
+	assert.False(t, stored.CYBRequestFilter)
+	assert.True(t, stored.CYBCodexReview)
+	assert.Equal(t, now, stored.FirstCYBAt)
+	require.NoError(t, DB.First(&legacy, legacy.Id).Error)
+	assert.True(t, legacy.CYBRequestFilter && legacy.CYBCodexReview)
+	assert.Equal(t, now-50, legacy.FirstCYBAt)
+	require.NoError(t, DB.First(&local, local.Id).Error)
+	assert.Zero(t, local.FirstCYBAt)
+}
