@@ -101,6 +101,14 @@ func usageFromBillingUsage(usage *dto.Usage) (*dto.Usage, bool) {
 
 func usageFromOpenAIBillingUsage(billingUsage *dto.BillingUsage) *dto.Usage {
 	usage := *billingUsage.OpenAIUsage
+	// Settlement prefers the raw snapshot. Normalize the native Responses
+	// cache fields here too, including explicit zeroes on a cache miss.
+	if details := usage.InputTokensDetails; details != nil &&
+		strings.EqualFold(strings.TrimSpace(billingUsage.Source), dto.BillingUsageSourceOAIResponses) {
+		usage.PromptTokensDetails.CachedTokens = max(0, details.CachedTokens)
+		usage.PromptTokensDetails.CachedCreationTokens = max(0, details.CachedCreationTokens)
+		usage.PromptTokensDetails.CacheWriteTokens = max(0, details.CacheWriteTokens)
+	}
 	if usage.PromptTokens == 0 && usage.InputTokens > 0 {
 		usage.PromptTokens = usage.InputTokens
 	}

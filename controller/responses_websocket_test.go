@@ -401,7 +401,7 @@ func readResponsesWSTestEvent(t *testing.T, client *websocket.Conn) map[string]a
 	return event
 }
 
-func assertResponsesWSAccounting(t *testing.T, fixture *responsesWSBillingTest, expectedQuotas []int) {
+func assertResponsesWSAccounting(t *testing.T, fixture *responsesWSBillingTest, expectedQuotas []int) []model.Log {
 	t.Helper()
 	var logs []model.Log
 	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Order("id").Find(&logs).Error)
@@ -417,6 +417,42 @@ func assertResponsesWSAccounting(t *testing.T, fixture *responsesWSBillingTest, 
 	assert.Equal(t, charged, fixture.token.UsedQuota)
 	assert.Equal(t, 100000-charged, fixture.user.Quota)
 	assert.Equal(t, charged, fixture.user.UsedQuota)
+	return logs
+}
+
+func TestResponsesWebSocketSettlesCachePerTurn(t *testing.T) {
+	const expr = `tier("base", p * 2 + c * 10 + cr * 0.2 + cc * 2.5)`
+	turns := []struct{ read, write int }{{0, 0}, {600, 80}, {0, 0}}
+	fixture := newResponsesWSBillingTest(t, expr, func(ws *websocket.Conn, _ *http.Request) {
+		for i, turn := range turns {
+			if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
+				return
+			}
+			terminal := fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_%d","status":"completed","output":[],"usage":{"input_tokens":800,"output_tokens":10,"total_tokens":810,"input_tokens_details":{"cached_tokens":%d,"cache_write_tokens":%d}}}}`, i, turn.read, turn.write)
+			if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(terminal))) {
+				return
+			}
+		}
+	})
+	for range turns {
+		require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"cache test"}`)))
+		require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+	}
+	fixture.closeAndWait(t)
+	assert.Equal(t, int32(1), fixture.connections.Load())
+	// The second turn has 120 ordinary input tokens and 10 output tokens.
+	// Its charge is (120*2 + 10*10 + 600*0.2 + 80*2.5) / 2.
+	logs := assertResponsesWSAccounting(t, fixture, []int{850, 330, 850})
+	for i, entry := range logs {
+		var other struct {
+			Read  int `json:"cache_tokens"`
+			Write int `json:"cache_creation_tokens"`
+		}
+		require.NoError(t, common.UnmarshalJsonStr(entry.Other, &other))
+		assert.Equal(t, 800, entry.PromptTokens)
+		assert.Equal(t, turns[i].read, other.Read)
+		assert.Equal(t, turns[i].write, other.Write)
+	}
 }
 
 func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
