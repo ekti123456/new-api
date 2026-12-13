@@ -31,6 +31,9 @@ const (
 	// but connected client (full TCP buffer, no server WriteTimeout) could hang
 	// the handler forever.
 	streamWriteTimeout = 30 * time.Second
+	// One short grace period for an in-flight usage event. Never extend it
+	// for new deltas, heartbeats, or a second disconnect signal.
+	streamUsageGrace = 5 * time.Second
 )
 
 func getScannerBufferSize() int {
@@ -80,7 +83,17 @@ func ExtendWriteDeadline(c *gin.Context) {
 }
 
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
+	scanStream(c, resp, info, dataHandler, nil, 0)
+}
 
+// StreamScannerWithUsage keeps the existing HTTP response open briefly after
+// downstream disconnect. The two callbacks run serially on the same worker.
+// readUsage must not write to the client and returns true on a terminal event.
+func StreamScannerWithUsage(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult), readUsage func(string) bool) {
+	scanStream(c, resp, info, dataHandler, readUsage, streamUsageGrace)
+}
+
+func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult), readUsage func(string) bool, grace time.Duration) {
 	if resp == nil || dataHandler == nil {
 		return
 	}
@@ -89,6 +102,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	info.StreamStatus = relaycommon.NewStreamStatus()
 
 	ctx, cancel := context.WithCancel(context.Background())
+	clientCtx := c.Request.Context()
+	var clientGone context.CancelFunc
+	if readUsage != nil {
+		clientCtx, clientGone = context.WithCancel(clientCtx)
+		defer clientGone()
+	}
 
 	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
 
@@ -177,12 +196,18 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					func() {
 						writeMutex.Lock()
 						defer writeMutex.Unlock()
+						if clientCtx.Err() != nil {
+							return
+						}
 						ExtendWriteDeadline(c)
 						err = PingData(c)
 					}()
 					if err != nil {
 						logger.LogError(c, "ping data error: "+err.Error())
 						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPingFail, err)
+						if clientGone != nil {
+							clientGone()
+						}
 						return
 					}
 					logger.LogDebug(c, "ping data sent")
@@ -190,7 +215,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					return
 				case <-stopChan:
 					return
-				case <-c.Request.Context().Done():
+				case <-clientCtx.Done():
 					// 监听客户端断开连接
 					return
 				case <-pingTimeout.C:
@@ -214,7 +239,15 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			wg.Done()
 		}()
 		sr := newStreamResult(info.StreamStatus)
+		sr.clientGone = clientGone
 		for data := range dataChan {
+			if readUsage != nil && clientCtx.Err() != nil {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, clientCtx.Err())
+				if readUsage(data) {
+					return
+				}
+				continue
+			}
 			sr.reset()
 			func() {
 				writeMutex.Lock()
@@ -310,13 +343,26 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, nil)
 	case <-stopChan:
 		// EndReason already set by the goroutine that triggered stopChan
-	case <-c.Request.Context().Done():
-		// 客户端断开：立即 cleanup 关闭上游 resp.Body，解除 scanner 阻塞并让上游停止生成，
-		// 避免为已放弃的请求继续消费上游 token。
-		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+	case <-clientCtx.Done():
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, clientCtx.Err())
+		delivery := info.StreamStatus.DeliverySnapshot()
+		if readUsage != nil && delivery.TerminalEvent == "" && delivery.UsageSource != "upstream" {
+			timer := time.NewTimer(grace)
+			select {
+			case <-stopChan:
+			case <-ticker.C:
+			case <-timer.C:
+			}
+			timer.Stop()
+		}
 	}
 
 	cleanup()
+	// EOF/[DONE] can race client cancellation while the worker flushes a
+	// buffered event. Keep the disconnect fact even when EOF won the select.
+	if readUsage != nil && clientCtx.Err() != nil {
+		info.StreamStatus.FinishHTTPDisconnect(clientCtx.Err())
+	}
 	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() {
 		logger.LogInfo(c, fmt.Sprintf("stream ended: %s", info.StreamStatus.Summary()))
 	} else {

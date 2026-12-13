@@ -118,8 +118,26 @@ function SubscriptionBadge(props: { quota: number }) {
 }
 
 export function LogCostDisplay(props: LogCostDisplayProps) {
+  const { t } = useTranslation()
+  const pending = props.other?.usage_pending_review === true
   const isSubscription = props.other?.billing_source === 'subscription'
   const showToolSurcharge = hasToolSurcharge(props.other)
+
+  if (pending) {
+    return (
+      <TooltipProvider>
+        <div className='flex flex-col items-start gap-0.5'>
+          <Badge variant='warning'>{t('Pending review')}</Badge>
+          {props.quota > 0 && (
+            <div className='inline-flex items-center gap-1'>
+              <QuotaBadge quota={props.quota} />
+              {showToolSurcharge && <ToolSurchargeMarker />}
+            </div>
+          )}
+        </div>
+      </TooltipProvider>
+    )
+  }
 
   if (!isSubscription && !showToolSurcharge) {
     return (

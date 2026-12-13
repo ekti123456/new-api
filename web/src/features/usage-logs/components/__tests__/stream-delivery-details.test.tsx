@@ -46,6 +46,27 @@ test('old logs without delivery details do not invent a successful delivery', ()
   assert.equal(renderToStaticMarkup(<StreamDeliveryDetails />), '')
 })
 
+test('late usage is distinguished from a delivered terminal in Chinese', async () => {
+  const translations = createInstance()
+  await translations
+    .use(initReactI18next)
+    .init({ lng: 'zh', resources: { zh } })
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={translations}>
+      <StreamDeliveryDetails
+        delivery={{
+          terminal_write: 'skipped',
+          usage_source: 'upstream',
+          usage_after_cancel: true,
+        }}
+      />
+    </I18nextProvider>
+  )
+  assert.match(html, /断连后收到最终用量/)
+  assert.match(html, /skipped/)
+  assert.doesNotMatch(html, /flushed/)
+})
+
 test('missing usage and write failure are shown without exposing markup', async () => {
   const translations = createInstance()
   await translations.use(initReactI18next).init({ lng: 'en', resources: {} })

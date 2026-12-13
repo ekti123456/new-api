@@ -119,17 +119,21 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var usage = &dto.Usage{}
 	var lastStreamData string
 	var secondLastStreamData string // 存储倒数第二个stream data，用于音频模型
-	seenStreamToolCalls := make(map[string]struct{})
-	var streamFunctionCallNames []string
+	var calls streamFunctionCalls
 
 	// 检查是否为音频模型
 	isAudioModel := strings.Contains(strings.ToLower(model), "audio")
 
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	final := streamFinalUsage{info: info}
+	helper.StreamScannerWithUsage(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-				common.SysLog("error handling stream format: " + err.Error())
-				sr.Error(err)
+				if c.Request.Context().Err() != nil {
+					sr.ClientGone(err)
+				} else {
+					common.SysLog("error handling stream format: " + err.Error())
+					sr.Error(err)
+				}
 			}
 		}
 		if len(data) > 0 {
@@ -139,13 +143,22 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 
 			lastStreamData = data
-			collectStreamFunctionCallNames(data, seenStreamToolCalls, &streamFunctionCallNames)
+			chunk := calls.observe(data)
+			final.observeChat(chunk, data)
 			if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount); err != nil {
 				logger.LogError(c, "error processing stream token data: "+err.Error())
 				sr.Error(err)
 			}
 		}
-	})
+	}, final.readChat)
+
+	disconnected, gone := final.disconnectedUsage()
+	for _, name := range calls.names(info.UsagePendingReview) {
+		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
+	}
+	if gone {
+		return disconnected, nil
+	}
 
 	// 对音频模型，从倒数第二个stream data中提取usage信息
 	if isAudioModel && secondLastStreamData != "" {
@@ -178,6 +191,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
+	if !containStreamUsage && final.usage != nil {
+		// Explicit zeroes and a standalone usage chunk before a trailing
+		// metadata event are still authoritative.
+		usage, containStreamUsage = final.usage, true
+	}
 	if !containStreamUsage {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
@@ -185,38 +203,62 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(lastStreamData))
 
-	for _, name := range streamFunctionCallNames {
-		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
-	}
-
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
 }
 
-func collectStreamFunctionCallNames(data string, seen map[string]struct{}, names *[]string) {
-	var streamResponse dto.ChatCompletionsStreamResponse
-	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-		return
+type streamFunctionCalls struct {
+	seen     map[[2]int]bool
+	byChoice map[int][]string
+	finished map[int]bool
+}
+
+func (calls *streamFunctionCalls) observe(data string) *dto.ChatCompletionsStreamResponse {
+	var chunk dto.ChatCompletionsStreamResponse
+	if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
+		return nil
 	}
-	for _, choice := range streamResponse.Choices {
+	for _, choice := range chunk.Choices {
 		for i, tc := range choice.Delta.ToolCalls {
-			name := tc.Function.Name
-			if name == "" {
+			if tc.Function.Name == "" {
 				continue
 			}
-			toolIdx := i
+			if calls.seen == nil {
+				calls.seen = make(map[[2]int]bool)
+				calls.byChoice = make(map[int][]string)
+				calls.finished = make(map[int]bool)
+			}
+			index := i
 			if tc.Index != nil {
-				toolIdx = *tc.Index
+				index = *tc.Index
 			}
-			key := fmt.Sprintf("%d-%d", choice.Index, toolIdx)
-			if _, ok := seen[key]; ok {
-				continue
+			key := [2]int{choice.Index, index}
+			if !calls.seen[key] {
+				calls.seen[key] = true
+				calls.byChoice[choice.Index] = append(calls.byChoice[choice.Index], tc.Function.Name)
 			}
-			seen[key] = struct{}{}
-			*names = append(*names, name)
+		}
+		if calls.finished != nil && choice.FinishReason != nil {
+			switch *choice.FinishReason {
+			case "tool_calls", "function_call", "stop":
+				calls.finished[choice.Index] = true
+			}
 		}
 	}
+	return &chunk
+}
+
+func (calls *streamFunctionCalls) names(confirmedOnly bool) []string {
+	var names []string
+	for index, list := range calls.byChoice {
+		// A function name often arrives before its arguments. In a pending
+		// settlement it is not evidence that a tool call was completed.
+		if !confirmedOnly || calls.finished[index] {
+			names = append(names, list...)
+		}
+	}
+	return names
 }
 
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

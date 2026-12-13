@@ -171,6 +171,8 @@ function getUsageBillingPathLabel(
   adminInfo: LogOtherData['admin_info']
 ): string {
   switch (adminInfo?.usage_billing_path) {
+    case USAGE_BILLING_PATH.PENDING_REVIEW:
+      return t('Pending review')
     case USAGE_BILLING_PATH.LOCAL:
       return t('Local Billing')
     case USAGE_BILLING_PATH.OPENAI:
@@ -229,7 +231,9 @@ function BillingBreakdown(props: {
   const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
   const baseInputUSD = other.model_ratio != null ? other.model_ratio * 2.0 : 0
 
-  if (isTieredExpr) {
+  if (other.usage_pending_review) {
+    rows.push({ label: t('Billing Mode'), value: t('Pending review') })
+  } else if (isTieredExpr) {
     rows.push({
       label: t('Billing Mode'),
       value: t('Dynamic Pricing'),
@@ -393,6 +397,11 @@ function BillingBreakdown(props: {
 
   return (
     <DetailSection label={t('Billing Details')}>
+      {other.usage_pending_review && (
+        <p className='text-muted-foreground text-xs'>
+          {t('Input and output charges are on hold until usage is verified.')}
+        </p>
+      )}
       {rows.map((row) => (
         <DetailRow key={row.label} label={row.label} value={row.value} mono />
       ))}

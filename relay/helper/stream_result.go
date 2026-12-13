@@ -8,8 +8,9 @@ import (
 // to record soft errors, signal fatal stops, or mark normal completion.
 // StreamScannerHandler checks IsStopped() after each callback invocation.
 type StreamResult struct {
-	status  *relaycommon.StreamStatus
-	stopped bool
+	status     *relaycommon.StreamStatus
+	stopped    bool
+	clientGone func()
 }
 
 func newStreamResult(status *relaycommon.StreamStatus) *StreamResult {
@@ -23,6 +24,17 @@ func (r *StreamResult) Error(err error) {
 		return
 	}
 	r.status.RecordError(err.Error())
+}
+
+// ClientGone switches a usage-aware scanner to read-only mode even when a
+// failed downstream write is observed before net/http cancels the request.
+func (r *StreamResult) ClientGone(err error) {
+	if r.clientGone == nil {
+		r.Stop(err)
+		return
+	}
+	r.status.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
+	r.clientGone()
 }
 
 // Stop records a fatal error and marks the stream to stop after this chunk.

@@ -1,0 +1,145 @@
+package openai
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type cancelOnStreamFlush struct {
+	gin.ResponseWriter
+	cancel  context.CancelFunc
+	flushes int
+}
+
+func (w *cancelOnStreamFlush) Flush() {
+	w.flushes++
+	w.ResponseWriter.Flush()
+	w.cancel()
+}
+
+func TestHTTPStreamDisconnectUsage(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	type handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	const chatDelta = `{"id":"chat_1","choices":[{"index":0,"delta":{"content":"short text"}}]}`
+	const chatFinal = `{"id":"chat_1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":7,"total_tokens":107,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":4}}}`
+	const separate = `{"id":"chat_1","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,"total_tokens":107,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":4}}}`
+	const created = `{"type":"response.created","response":{"id":"resp_1","model":"test","status":"in_progress"}}`
+	const responseFinal = `{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":100,"output_tokens":7,"total_tokens":107,"input_tokens_details":{"cached_tokens":80,"cache_write_tokens":4}}}}`
+	const tool = `{"type":"response.output_item.done","item":{"type":"web_search_call","id":"ws_1","status":"completed"}}`
+	for _, tc := range []struct {
+		name                string
+		handler             handler
+		first, last         string
+		pending, zero, tool bool
+	}{
+		{name: "chat with finish usage", handler: OaiStreamHandler, first: chatDelta, last: chatFinal},
+		{name: "chat separate usage", handler: OaiStreamHandler, first: chatDelta, last: separate},
+		{name: "chat missing usage", handler: OaiStreamHandler, first: chatDelta, last: "[DONE]", pending: true},
+		{name: "chat provisional counts", handler: OaiStreamHandler, first: chatDelta, last: `{"choices":[{"delta":{}}],"usage":{"prompt_tokens":51,"completion_tokens":1}}`, pending: true},
+		{name: "chat zero", handler: OaiStreamHandler, first: chatDelta, last: `{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}`, zero: true},
+		{name: "chat different response", handler: OaiStreamHandler, first: chatDelta, last: strings.ReplaceAll(chatFinal, "chat_1", "chat_2"), pending: true},
+		{name: "responses cache", handler: OaiResponsesStreamHandler, first: created, last: responseFinal},
+		{name: "responses different response", handler: OaiResponsesStreamHandler, first: created, last: strings.ReplaceAll(responseFinal, "resp_1", "resp_2"), pending: true},
+		{name: "responses incomplete", handler: OaiResponsesStreamHandler, first: created, last: strings.ReplaceAll(responseFinal, "completed", "incomplete")},
+		{name: "responses unknown status and missing count", handler: OaiResponsesStreamHandler, first: created, last: `{"type":"response.incomplete","response":{"status":"secret-value","incomplete_details":{"reason":"secret-value"},"usage":{"input_tokens":19}}}`, pending: true},
+		{name: "responses confirmed tool only", handler: OaiResponsesStreamHandler, first: tool, last: `{"type":"response.completed","response":{"status":"completed","usage":null}}`, pending: true, tool: true},
+		{name: "responses missing usage", handler: OaiResponsesStreamHandler, first: `{"type":"response.output_text.delta","delta":"hello"}`, last: "[DONE]", pending: true},
+		{name: "responses via chat", handler: OaiChatToResponsesStreamHandler, first: chatDelta, last: separate},
+		{name: "chat via responses", handler: OaiResponsesToChatStreamHandler, first: created, last: responseFinal},
+		{name: "converted response missing usage", handler: OaiChatToResponsesStreamHandler, first: chatDelta, last: "[DONE]", pending: true},
+		{name: "converted chat missing usage", handler: OaiResponsesToChatStreamHandler, first: created, last: "[DONE]", pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, recorder, resp, info := newResponsesChatTestContext(t, "", true)
+			requestCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c.Request = c.Request.WithContext(requestCtx)
+			writer := &cancelOnStreamFlush{ResponseWriter: c.Writer, cancel: cancel}
+			c.Writer = writer
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			info.SetEstimatePromptTokens(207179)
+			reader, upstream := io.Pipe()
+			defer reader.Close()
+			defer upstream.Close()
+			resp.Body = reader
+			written := make(chan error, 1)
+			go func() {
+				defer upstream.Close()
+				// The Chat handler buffers one chunk before writing the first.
+				first := "data: " + tc.first + "\n\n"
+				if tc.first == chatDelta {
+					first += first
+				}
+				if _, err := io.WriteString(upstream, first); err != nil {
+					written <- err
+					return
+				}
+				select {
+				case <-requestCtx.Done():
+				case <-time.After(2 * time.Second):
+					written <- context.DeadlineExceeded
+					return
+				}
+				// The upstream may still be producing output and tool calls.
+				// Neither can be forwarded or billed as an additional tool.
+				_, err := io.WriteString(upstream, "data: "+`{"type":"response.output_text.delta","delta":"late-private-content"}`+"\n\ndata: "+tool+"\n\ndata: "+tc.last+"\n\n")
+				written <- err
+			}()
+			usage, apiErr := tc.handler(c, info, resp)
+			require.NoError(t, <-written)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			require.ErrorIs(t, requestCtx.Err(), context.Canceled)
+			assert.Equal(t, 1, writer.flushes)
+			assert.NotContains(t, recorder.Body.String(), "late-private-content")
+			assert.NotContains(t, recorder.Body.String(), "cached_tokens")
+			assert.Equal(t, tc.pending, info.UsagePendingReview)
+			assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+			assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			d := info.StreamStatus.DeliverySnapshot()
+			assert.Positive(t, d.ClientCanceledAt)
+			assert.NotContains(t, d.ResponseStatus, "secret-value")
+			assert.NotContains(t, d.IncompleteReason, "secret-value")
+			assert.Equal(t, !tc.pending, d.UsageAfterCancel)
+			if tc.tool {
+				require.NotNil(t, info.ResponsesUsageInfo)
+				require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolWebSearchPreview)
+				assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
+			} else if info.ResponsesUsageInfo != nil {
+				assert.Empty(t, info.ResponsesUsageInfo.BuiltInTools)
+			}
+			if tc.pending {
+				assert.Equal(t, "missing", d.UsageSource)
+			} else {
+				assert.Equal(t, "upstream", d.UsageSource)
+				assert.Equal(t, "skipped", d.TerminalWrite)
+			}
+			if tc.pending || tc.zero {
+				assert.Zero(t, usage.PromptTokens)
+				assert.Zero(t, usage.CompletionTokens)
+				assert.Zero(t, usage.TotalTokens)
+			} else {
+				assert.Equal(t, 100, usage.PromptTokens)
+				assert.Equal(t, 7, usage.CompletionTokens)
+				assert.Equal(t, 80, usage.PromptTokensDetails.CachedTokens)
+				assert.Equal(t, 4, usage.PromptTokensDetails.CacheWriteTokens)
+			}
+		})
+	}
+}

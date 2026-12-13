@@ -98,6 +98,7 @@ export interface ChannelAffinityInfo {
 }
 
 export const USAGE_BILLING_PATH = {
+  PENDING_REVIEW: 'pending_review',
   LOCAL: 'local',
   UPSTREAM: 'upstream',
   OPENAI: 'billing-usage-openai',
@@ -262,6 +263,7 @@ export interface LogOtherData {
   file_search_call_count?: number
   file_search_price?: number
   tool_surcharges?: ToolSurchargeItem[]
+  usage_pending_review?: boolean
   audio_input_seperate_price?: boolean
   audio_input_token_count?: number
   audio_input_price?: number
@@ -284,6 +286,7 @@ export interface LogOtherData {
       incomplete_reason?: string
       terminal_write?: string
       usage_source?: string
+      usage_after_cancel?: boolean
       terminal_received_at_unix_ms?: number
       terminal_flushed_at_unix_ms?: number
       client_canceled_at_unix_ms?: number

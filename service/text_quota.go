@@ -160,7 +160,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 			items = collectToolSurchargeItem(items, name, tool.CallCount, summary.ModelName)
 		}
 	}
-	if relayInfo.RelayMode != relayconstant.RelayModeResponses &&
+	if !relayInfo.UsagePendingReview && relayInfo.RelayMode != relayconstant.RelayModeResponses &&
 		strings.HasSuffix(summary.ModelName, "search-preview") {
 		items = collectToolSurchargeItem(items, dto.BuildInToolWebSearchPreview, 1, summary.ModelName)
 	}
@@ -246,6 +246,17 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		UsageSemantic:        usageSemanticFromUsage(relayInfo, usage),
 	}
 	summary.IsClaudeUsageSemantic = summary.UsageSemantic == "anthropic"
+
+	if relayInfo.UsagePendingReview {
+		// Retain only observed tool calls. Missing cached input makes even
+		// a conservative prompt estimate unreliable. Do not apply a fixed
+		// price, minimum charge, request multiplier or estimate fallback.
+		summary.ToolCallSurchargeQuota = calculateTextToolCallSurcharge(ctx, relayInfo, &summary)
+		quota, clamp := common.QuotaFromDecimalChecked(summary.ToolCallSurchargeQuota)
+		noteQuotaClamp(relayInfo, clamp)
+		summary.Quota = quota
+		return summary
+	}
 
 	if usage == nil {
 		usage = &dto.Usage{
@@ -396,11 +407,18 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []string) {
-	originUsage := usage
-	billingUsage := effectiveBillingUsage(usage)
-	if usage == nil {
+	if relayInfo.UsagePendingReview {
+		// Discard any locally populated usage, including embedded billing
+		// snapshots. This also excludes the request from tiered settlement
+		// and channel cache hit statistics.
+		usage = nil
+		extraContent = append(extraContent, "连接中断，未收到完整用量，输入和输出暂不计费，待核对")
+		logger.LogWarn(ctx, "stream usage pending review: final token counts unavailable after disconnect")
+	} else if usage == nil {
 		extraContent = append(extraContent, "上游无计费信息")
 	}
+	originUsage := usage
+	billingUsage := effectiveBillingUsage(usage)
 	if originUsage != nil && !relayInfo.EmptyUpstreamResponse {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, billingUsage, relayInfo.GetFinalRequestRelayFormat())
 	}
@@ -449,12 +467,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// retain a reservation when the upstream produced no billable evidence.
 		summary.Quota = 0
 	}
-	if !summary.hasBillableUsage() {
-		extraContent = append(extraContent, "未取得可计费用量，本次未扣费；请结合流结束原因排查")
-		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
+	if summary.hasBillableUsage() {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
+	} else if !relayInfo.UsagePendingReview {
+		extraContent = append(extraContent, "未取得可计费用量，本次未扣费；请结合流结束原因排查")
+		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	}
 
 	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
@@ -484,6 +502,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other["usage_semantic"] = "anthropic"
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+	}
+	if relayInfo.UsagePendingReview {
+		other["usage_pending_review"] = true
 	}
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	if adminRejectReason != "" {

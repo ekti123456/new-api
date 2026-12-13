@@ -285,6 +285,14 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent string) {
+	if relayInfo.UsagePendingReview {
+		var content []string
+		if extraContent != "" {
+			content = append(content, extraContent)
+		}
+		PostTextConsumeQuota(ctx, relayInfo, nil, content)
+		return
+	}
 
 	var tieredUsedVars map[string]bool
 	if snap := relayInfo.TieredBillingSnapshot; snap != nil {

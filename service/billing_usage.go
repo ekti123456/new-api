@@ -8,6 +8,7 @@ import (
 
 const (
 	usageBillingPathLocal              = "local"
+	usageBillingPathPendingReview      = "pending_review"
 	usageBillingPathUpstream           = "upstream"
 	usageBillingPathOpenAI             = "billing-usage-openai"
 	usageBillingPathOpenAIEstimated    = "billing-usage-openai-estimated"
@@ -65,6 +66,10 @@ func appendUsageBillingPathForLog(other map[string]interface{}, isLocalCountToke
 	if !ok || adminInfo == nil {
 		adminInfo = make(map[string]interface{})
 		other["admin_info"] = adminInfo
+	}
+	if other["usage_pending_review"] == true {
+		adminInfo["usage_billing_path"] = usageBillingPathPendingReview
+		return
 	}
 	adminInfo["usage_billing_path"] = usageBillingPathForLog(isLocalCountTokens, usage)
 }

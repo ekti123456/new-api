@@ -29,6 +29,9 @@ export function StreamDeliveryDetails(props: { delivery?: Delivery }) {
   if (!rows.length) return null
   return (
     <div className='space-y-2'>
+      {props.delivery.usage_after_cancel === true && (
+        <p className='text-xs'>{t('Final usage arrived after disconnect')}</p>
+      )}
       <dl className='grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs'>
         {rows.map(([label, value]) => (
           <div key={label} className='contents'>

@@ -109,6 +109,43 @@ describe('log cost display', () => {
     domWindow.close()
   })
 
+  test('marks unresolved usage even with no token charge', async () => {
+    const rendered = await renderCost({
+      quota: 0,
+      other: { usage_pending_review: true },
+    })
+    try {
+      assert.match(rendered.container.textContent ?? '', /Pending review/)
+    } finally {
+      await unmountCost(rendered)
+    }
+  })
+
+  test('keeps a confirmed tool charge visible while usage is pending', async () => {
+    const rendered = await renderCost({
+      quota: 5000,
+      other: {
+        usage_pending_review: true,
+        tool_surcharges: [{ name: 'web_search', count: 1, price: 10 }],
+      },
+    })
+    try {
+      assert.match(rendered.container.textContent ?? '', /Pending review/)
+      assert.ok(
+        normalizedText(rendered.container.textContent).includes(
+          normalizedText(formatLogQuota(5000))
+        )
+      )
+      assert.ok(
+        rendered.container.querySelector(
+          '[aria-label="Includes tool-call surcharge"]'
+        )
+      )
+    } finally {
+      await unmountCost(rendered)
+    }
+  })
+
   test('keeps the regular cost visible and adds an accessible surcharge marker', async () => {
     const rendered = await renderCost({
       quota: 12500,
@@ -126,6 +163,7 @@ describe('log cost display', () => {
     const marker = rendered.container.querySelector(
       '[data-tool-surcharge-indicator="true"]'
     )
+    assert.doesNotMatch(rendered.container.textContent ?? '', /Pending review/)
     assert.ok(marker)
     assert.equal(
       marker.getAttribute('aria-label'),

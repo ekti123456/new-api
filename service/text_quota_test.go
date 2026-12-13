@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"math"
 	"net/http/httptest"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -21,6 +23,137 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDisconnectedSubscriptionReleasesOnlyCurrentReservation(t *testing.T) {
+	truncate(t)
+	const reserve = 600
+	seedUser(t, 1, 5000)
+	seedChannel(t, 1)
+	seedToken(t, 1, 1, "subscription-token", 1000)
+	require.NoError(t, model.DecreaseTokenQuota(1, "subscription-token", reserve))
+	seedSubscription(t, 1, 1, 10000, 2300+reserve)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 1},
+		UserId:      1, TokenId: 1, TokenKey: "subscription-token", OriginModelName: "test",
+		StartTime: time.Now(), IsStream: true, UsagePendingReview: true,
+	}
+	session := &BillingSession{
+		relayInfo: info, preConsumedQuota: reserve, tokenConsumed: reserve,
+		funding: &SubscriptionFunding{userId: 1, subscriptionId: 1, preConsumed: reserve, AmountTotal: 10000, AmountUsedAfter: 2300 + reserve},
+	}
+	session.syncRelayInfo()
+	info.Billing = session
+	PostTextConsumeQuota(ctx, info, nil, nil)
+	require.False(t, session.NeedsRefund())
+	require.NoError(t, session.Settle(0))
+	assert.Equal(t, int64(-reserve), info.SubscriptionPostDelta)
+	assert.EqualValues(t, 2300, getSubscriptionUsed(t, 1))
+	assert.Equal(t, 5000, getUserQuota(t, 1))
+	assert.Equal(t, 1000, getTokenRemainQuota(t, 1))
+	assert.Zero(t, getTokenUsedQuota(t, 1))
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	assert.Zero(t, log.Quota)
+	assert.Contains(t, log.Content, "待核对")
+}
+
+func TestDisconnectedHTTPUsageSettlement(t *testing.T) {
+	// TestMain opens SQLite directly. Initialize the dialect-specific key
+	// column for the real token reservation path against that same database.
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.InitLogDB())
+	for _, tc := range []struct {
+		name                string
+		tool, actual, audio bool
+	}{
+		{name: "unverified counts refund both reservations"},
+		{name: "only a confirmed tool is charged", tool: true},
+		{name: "audio also skips constant tier pricing", audio: true},
+		{name: "received cached usage settles once", actual: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const initial = 1000000
+			seedUser(t, 1, initial)
+			seedChannel(t, 1)
+			seedToken(t, 1, 1, "test-disconnect", initial)
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			requestCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx.Request = httptest.NewRequestWithContext(requestCtx, "POST", "/v1/chat/completions", nil)
+			ctx.Set(common.RequestIdKey, "test-disconnect")
+			info := makeRelayInfo(`tier("base", 8000 + p * 2 + c * 4)`, 1, 207179, 20)
+			info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: 1}
+			info.UserId, info.TokenId, info.TokenKey = 1, 1, "test-disconnect"
+			info.UserSetting.BillingPreference = "wallet_only"
+			info.ForcePreConsume, info.IsStream = true, true
+			info.StartTime, info.OriginModelName = time.Now(), "test-search-preview"
+			info.SetEstimatePromptTokens(207179)
+			info.PriceData.GroupRatioInfo.GroupRatio = 1
+			info.PriceData.ModelRatio, info.PriceData.CompletionRatio, info.PriceData.CacheRatio = 1, 2, 0.1
+			info.PriceData.UsePrice, info.PriceData.ModelPrice = true, 1
+			reserve := info.FinalPreConsumedQuota
+			require.Positive(t, reserve)
+			require.Nil(t, PreConsumeBilling(ctx, reserve, info))
+			require.Equal(t, initial-reserve, getUserQuota(t, 1))
+			require.Equal(t, initial-reserve, getTokenRemainQuota(t, 1))
+			cancel()
+			info.StreamStatus = relaycommon.NewStreamStatus()
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
+			info.StreamStatus.SetUsageSource("missing")
+			info.UsagePendingReview = !tc.actual
+			usage := &dto.Usage{PromptTokens: 207179, CompletionTokens: 20}
+			wantQuota := 0
+			if tc.tool {
+				info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+				price := operation_setting.GetToolPriceForModel(dto.BuildInToolWebSearchPreview, info.OriginModelName)
+				wantQuota = common.QuotaRound(price * common.QuotaPerUnit / 1000)
+				require.Positive(t, wantQuota)
+			}
+			if tc.actual {
+				info.PriceData.UsePrice, info.PriceData.ModelPrice = false, 0
+				info.TieredBillingSnapshot = nil
+				info.RelayMode = relayconstant.RelayModeResponses
+				info.StreamStatus.SetUsageSource("upstream")
+				ApplyResponsesUsage(usage, &dto.Usage{InputTokens: 100, OutputTokens: 7,
+					InputTokensDetails: &dto.InputTokenDetails{CachedTokens: 80}})
+				wantQuota = 20 + 8 + 2*7
+			}
+			if tc.audio {
+				PostAudioConsumeQuota(ctx, info, usage, "")
+			} else {
+				PostTextConsumeQuota(ctx, info, usage, nil)
+			}
+			require.False(t, info.Billing.NeedsRefund())
+			require.NoError(t, info.Billing.Settle(wantQuota))
+			assert.Equal(t, initial-wantQuota, getUserQuota(t, 1))
+			assert.Equal(t, initial-wantQuota, getTokenRemainQuota(t, 1))
+			assert.Equal(t, wantQuota, getTokenUsedQuota(t, 1))
+			require.EqualValues(t, 1, countLogs(t))
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			assert.Equal(t, model.LogTypeConsume, log.Type)
+			assert.Equal(t, wantQuota, log.Quota)
+			var other map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+			if tc.actual {
+				assert.NotContains(t, other, "usage_pending_review")
+				assert.Equal(t, float64(80), other["cache_tokens"])
+				assert.Equal(t, 100, log.PromptTokens)
+				assert.Equal(t, 7, log.CompletionTokens)
+				return
+			}
+			assert.Zero(t, log.PromptTokens)
+			assert.Zero(t, log.CompletionTokens)
+			assert.Contains(t, log.Content, "待核对")
+			assert.Equal(t, true, other["usage_pending_review"])
+			assert.Equal(t, "pending_review", other["admin_info"].(map[string]any)["usage_billing_path"])
+			assert.Equal(t, tc.tool, other["tool_surcharges"] != nil)
+		})
+	}
+}
 
 func TestCalculateTextQuotaSummaryUnifiedForClaudeSemantic(t *testing.T) {
 	gin.SetMode(gin.TestMode)

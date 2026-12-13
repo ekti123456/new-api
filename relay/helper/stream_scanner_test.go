@@ -55,6 +55,49 @@ func buildSSEBody(n int) string {
 	return b.String()
 }
 
+func TestDisconnectedUsageGraceIsBoundedEvenWithNewDeltas(t *testing.T) {
+	reader, upstream := io.Pipe()
+	defer reader.Close()
+	defer upstream.Close()
+	c, resp, info := setupStreamTest(t, reader)
+	resp.Body = reader
+	info.DisablePing = true
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	c.Request = c.Request.WithContext(ctx)
+	cancel()
+	producerDone := make(chan struct{})
+	go func() {
+		defer close(producerDone)
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		deadline := time.After(time.Second)
+		for {
+			select {
+			case <-deadline:
+				_ = upstream.Close()
+				return
+			case <-tick.C:
+				if _, err := io.WriteString(upstream, "data: delta\n\n"); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	var delivered, read int
+	start := time.Now()
+	scanStream(c, resp, info, func(string, *StreamResult) { delivered++ }, func(string) bool {
+		read++
+		return false
+	}, 75*time.Millisecond)
+	elapsed := time.Since(start)
+	<-producerDone
+	assert.Positive(t, read)
+	assert.Zero(t, delivered)
+	assert.GreaterOrEqual(t, elapsed, 75*time.Millisecond)
+	assert.Less(t, elapsed, 900*time.Millisecond)
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+}
+
 // ---------- Basic correctness ----------
 
 func TestStreamScannerHandler_NilInputs(t *testing.T) {

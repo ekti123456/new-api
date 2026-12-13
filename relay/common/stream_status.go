@@ -47,6 +47,7 @@ type StreamDeliveryStatus struct {
 	ClientCanceledAt   int64  `json:"client_canceled_at_unix_ms,omitempty"`
 	TerminalWrite      string `json:"terminal_write,omitempty"`
 	UsageSource        string `json:"usage_source,omitempty"`
+	UsageAfterCancel   bool   `json:"usage_after_cancel,omitempty"`
 }
 
 func NewStreamStatus() *StreamStatus {
@@ -66,6 +67,24 @@ func (s *StreamStatus) SetEndReason(reason StreamEndReason, err error) {
 	if s.EndReason == StreamEndReasonNone || (reason == StreamEndReasonDone && s.EndReason == StreamEndReasonClientGone && terminalFlushed) {
 		s.EndReason = reason
 		s.EndError = err
+	}
+}
+
+// FinishHTTPDisconnect runs after the scanner and delivery worker have
+// stopped. A fast upstream EOF or [DONE] can win the scanner race without
+// the downstream ever receiving a terminal event.
+func (s *StreamStatus) FinishHTTPDisconnect(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.delivery.ClientCanceledAt == 0 {
+		s.delivery.ClientCanceledAt = time.Now().UnixMilli()
+	}
+	if s.delivery.TerminalWrite == "flushed" {
+		return
+	}
+	switch s.EndReason {
+	case StreamEndReasonNone, StreamEndReasonEOF, StreamEndReasonDone:
+		s.EndReason, s.EndError = StreamEndReasonClientGone, err
 	}
 }
 
@@ -94,6 +113,14 @@ func (status *StreamStatus) RecordTerminalWrite(err error) {
 	}
 	status.delivery.TerminalWrite = "flushed"
 	status.delivery.TerminalFlushedAt = time.Now().UnixMilli()
+}
+
+// RecordUndeliveredTerminal is used only for events read after disconnection.
+func (status *StreamStatus) RecordUndeliveredTerminal(hasUsage bool) {
+	status.mu.Lock()
+	defer status.mu.Unlock()
+	status.delivery.TerminalWrite = "skipped"
+	status.delivery.UsageAfterCancel = hasUsage
 }
 
 func (status *StreamStatus) SetUsageSource(source string) {

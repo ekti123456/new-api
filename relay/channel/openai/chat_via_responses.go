@@ -268,7 +268,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	}
 
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	final := streamFinalUsage{info: info}
+	helper.StreamScannerWithUsage(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			sr.Stop(streamErr)
 			return
@@ -281,6 +282,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
+		final.observeResponses(&streamResp, data)
 		switch streamResp.Type {
 		case "error", "response.error", "response.failed", "response.cancelled", "response.canceled":
 			streamErr = responsesStreamFailure(&streamResp, data)
@@ -298,6 +300,10 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		for _, result := range results {
 			if !sendStreamResult(result) {
+				if c.Request.Context().Err() != nil {
+					sr.ClientGone(streamErr)
+					return
+				}
 				sr.Stop(streamErr)
 				return
 			}
@@ -305,7 +311,11 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if terminal {
 			sr.Done()
 		}
-	})
+	}, final.readResponses)
+
+	if disconnected, ok := final.disconnectedUsage(); ok {
+		return disconnected, nil
+	}
 
 	if streamErr != nil {
 		return nil, streamErr

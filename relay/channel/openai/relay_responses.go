@@ -118,7 +118,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
 
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	final := streamFinalUsage{info: info}
+	helper.StreamScannerWithUsage(c, resp, info, func(data string, sr *helper.StreamResult) {
 
 		// 检查当前数据是否包含 completed 状态和 usage 信息
 		var streamResponse dto.ResponsesStreamResponse
@@ -127,45 +128,19 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
-		terminal := false
-		switch streamResponse.Type {
-		case "response.completed", "response.done", "response.incomplete", "response.failed", "response.error", "error", "response.cancelled", "response.canceled":
-			terminal = true
-			responseStatus, incompleteReason := "", ""
-			if streamResponse.Response != nil {
-				_ = common.Unmarshal(streamResponse.Response.Status, &responseStatus)
-				switch responseStatus {
-				case "completed", "incomplete", "failed", "cancelled", "canceled":
-				default:
-					responseStatus = "unknown"
-				}
-				if streamResponse.Response.IncompleteDetails != nil {
-					switch streamResponse.Response.IncompleteDetails.Reason {
-					case "max_output_tokens", "content_filter":
-						incompleteReason = streamResponse.Response.IncompleteDetails.Reason
-					default:
-						incompleteReason = "other"
-					}
-				}
-				if streamResponse.Response.Usage != nil {
-					upstreamUsageSeen = true
-					usageSource = "upstream"
-					if streamResponse.Response.Usage.InputTokens != 0 {
-						usage.PromptTokens = streamResponse.Response.Usage.InputTokens
-					}
-					if streamResponse.Response.Usage.OutputTokens != 0 {
-						usage.CompletionTokens = streamResponse.Response.Usage.OutputTokens
-					}
-					if streamResponse.Response.Usage.TotalTokens != 0 {
-						usage.TotalTokens = streamResponse.Response.Usage.TotalTokens
-					}
-					if streamResponse.Response.Usage.InputTokensDetails != nil {
-						usage.PromptTokensDetails.CachedTokens = streamResponse.Response.Usage.InputTokensDetails.CachedTokens
-						usage.PromptTokensDetails.CacheWriteTokens = streamResponse.Response.Usage.InputTokensDetails.CacheWriteTokens
-					}
+		terminal := final.observeResponses(&streamResponse, data)
+		if terminal {
+			final.recordResponsesTerminal(&streamResponse)
+			if response := streamResponse.Response; response != nil && response.Usage != nil {
+				upstreamUsageSeen = true
+				usageSource = "upstream"
+				usage.PromptTokens = response.Usage.InputTokens
+				usage.CompletionTokens = response.Usage.OutputTokens
+				if details := response.Usage.InputTokensDetails; details != nil {
+					usage.PromptTokensDetails.CachedTokens = details.CachedTokens
+					usage.PromptTokensDetails.CacheWriteTokens = details.CacheWriteTokens
 				}
 			}
-			info.StreamStatus.ObserveTerminal(streamResponse.Type, responseStatus, incompleteReason)
 		}
 		switch streamResponse.Type {
 		case "response.completed", "response.done":
@@ -227,13 +202,21 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			info.StreamStatus.RecordTerminalWrite(writeErr)
 		}
 		if writeErr != nil {
+			if !terminal {
+				sr.ClientGone(writeErr)
+				return
+			}
 			sr.Stop(fmt.Errorf("failed to write responses stream event %s: %w", streamResponse.Type, writeErr))
 			return
 		}
 		if terminal {
 			sr.Done()
 		}
-	})
+	}, final.readResponses)
+
+	if disconnected, ok := final.disconnectedUsage(); ok {
+		return disconnected, nil
+	}
 
 	// An SSE sentinel or a clean socket close does not prove the Responses
 	// request finished. Keep any billable usage from a partially delivered reply.
