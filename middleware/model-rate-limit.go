@@ -44,6 +44,9 @@ func enforceModelRPMRateLimit(c *gin.Context, modelName string) bool {
 		var err error
 		allowed, _, retryAfterSeconds, err = redisFixedWindowTake(c.Request.Context(), key, rpm, 60)
 		if err != nil {
+			if abortInterruptedAdmission(c, "model_rpm") {
+				return false
+			}
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "model_rate_limit_check_failed")
 			return false
 		}
@@ -72,6 +75,9 @@ func SpecifiedModelRPMRateLimit() gin.HandlerFunc {
 			return
 		}
 		modelRequest, _, err := getModelRequest(c)
+		if abortInterruptedAdmission(c, "model_lookup") {
+			return
+		}
 		if err != nil || modelRequest == nil || modelRequest.Model == "" {
 			c.Next()
 			return
@@ -148,6 +154,9 @@ func redisRateLimitHandler(duration int64, totalMaxCount, successMaxCount int) g
 		successKey := fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, userId)
 		allowed, err := checkRedisRateLimit(ctx, rdb, successKey, successMaxCount, duration)
 		if err != nil {
+			if abortInterruptedAdmission(c, "request_rate") {
+				return
+			}
 			fmt.Println("检查成功请求数限制失败:", err.Error())
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
 			return
@@ -171,6 +180,9 @@ func redisRateLimitHandler(duration int64, totalMaxCount, successMaxCount int) g
 			)
 
 			if err != nil {
+				if abortInterruptedAdmission(c, "request_rate") {
+					return
+				}
 				fmt.Println("检查总请求数限制失败:", err.Error())
 				abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
 				return
@@ -228,6 +240,9 @@ func memoryRateLimitHandler(duration int64, totalMaxCount, successMaxCount int) 
 // ModelRequestRateLimit 模型请求限流中间件
 func ModelRequestRateLimit() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if abortInterruptedAdmission(c, "before_rate_limit") {
+			return
+		}
 		// 在每个请求时检查是否启用限流
 		if !setting.ModelRequestRateLimitEnabled {
 			c.Next()

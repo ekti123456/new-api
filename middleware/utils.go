@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -9,6 +11,29 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
+
+// Keep client-side cancellations out of backend error statistics. A read
+// deadline takes precedence because net/http can also cancel the request
+// context when the socket read times out.
+func abortInterruptedAdmission(c *gin.Context, stage string) bool {
+	readErr := common.RequestBodyReadError(c)
+	ctxErr := c.Request.Context().Err()
+	if readErr == nil && ctxErr == nil {
+		return false
+	}
+	switch {
+	case common.IsRequestBodyTooLargeError(readErr):
+		abortWithOpenAiMessage(c, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d MB", common.RequestBodyLimitMiB(c.Request.Context())))
+	case common.IsRequestBodyTimeout(readErr), errors.Is(ctxErr, context.DeadlineExceeded):
+		abortWithOpenAiMessage(c, http.StatusRequestTimeout, "Request timed out", types.ErrorCode("request_timeout"))
+	case errors.Is(ctxErr, context.Canceled), errors.Is(readErr, context.Canceled):
+		logger.LogWarn(c, "request canceled before relay stage="+stage)
+		c.AbortWithStatus(499) // Client Closed Request. No JSON to a closed connection.
+	default:
+		abortWithOpenAiMessage(c, http.StatusBadRequest, "Unable to read request body")
+	}
+	return true
+}
 
 func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code ...types.ErrorCode) {
 	codeStr := ""

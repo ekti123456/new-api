@@ -83,19 +83,27 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 		}
 	}
 
+	if err := RequestBodyReadError(c); err != nil {
+		return nil, err
+	}
 	maxMB := RequestBodyLimitMiB(c.Request.Context())
 	maxBytes := int64(maxMB) << 20
 
 	contentLength := c.Request.ContentLength
 
 	// 使用新的存储系统
-	storage, err := CreateBodyStorageFromReader(c.Request.Body, contentLength, maxBytes)
+	progress := &bodyReadProgress{requestID: c.GetString(RequestIdKey), expected: contentLength, start: time.Now()}
+	timer := time.AfterFunc(slowBodyRead, func() { progress.report("reading") })
+	defer timer.Stop()
+	storage, err := CreateBodyStorageFromReader(io.TeeReader(c.Request.Body, progress), contentLength, maxBytes)
+	progress.report(bodyReadOutcome(c.Request.Context(), err))
 	_ = c.Request.Body.Close()
 
 	if err != nil {
 		if IsRequestBodyTooLargeError(err) {
-			return nil, errors.Wrap(ErrRequestBodyTooLarge, fmt.Sprintf("request body exceeds %d MB", maxMB))
+			err = errors.Wrap(ErrRequestBodyTooLarge, fmt.Sprintf("request body exceeds %d MB", maxMB))
 		}
+		c.Set(requestBodyReadErrorKey, err)
 		return nil, err
 	}
 

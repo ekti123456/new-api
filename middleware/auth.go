@@ -555,6 +555,9 @@ func enforceCodexPolicyDeviceBlock(c *gin.Context) bool {
 			body, readErr = storage.Bytes()
 		}
 		if readErr != nil {
+			if abortInterruptedAdmission(c, "device_check") {
+				return true
+			}
 			status := http.StatusBadRequest
 			if common.IsRequestBodyTooLargeError(readErr) {
 				status = http.StatusRequestEntityTooLarge

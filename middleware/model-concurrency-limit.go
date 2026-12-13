@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting"
@@ -385,11 +386,17 @@ func ModelRequestConcurrencyLimit() gin.HandlerFunc {
 			return
 		}
 
+		if abortInterruptedAdmission(c, "before_concurrency") {
+			return
+		}
 		requestID := c.GetString(common.RequestIdKey)
 		if requestID == "" {
 			requestID = common.NewRequestId()
 		}
 		protectedInternal, backgroundWait := codexUserConcurrencyPolicy(c)
+		if abortInterruptedAdmission(c, "concurrency_model_lookup") {
+			return
+		}
 		effectiveLimit := limit
 		if backgroundWait {
 			if effectiveLimit > 0 {
@@ -400,8 +407,18 @@ func ModelRequestConcurrencyLimit() gin.HandlerFunc {
 			effectiveLimit++
 			cooldown = 0
 		}
+		started := time.Now()
 		acquired, err := acquireUserConcurrency(c.Request.Context(), userID, effectiveLimit, requestID, backgroundWait)
+		if abortInterruptedAdmission(c, "concurrency_acquire") {
+			if acquired || err != nil {
+				// Redis may have committed the script before the client
+				// observed cancellation. Release this request ID only.
+				releaseUserConcurrency(userID, requestID, 0, backgroundWait)
+			}
+			return
+		}
 		if err != nil {
+			logger.LogWarn(c, fmt.Sprintf("concurrency acquisition failed backend=redis error_type=%T elapsed_ms=%d", err, time.Since(started).Milliseconds()))
 			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "并发限制服务暂时不可用，请稍后重试")
 			return
 		}
