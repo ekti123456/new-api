@@ -15,8 +15,78 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAgentChatTurnRoleMatchesSignedAccounting(t *testing.T) {
+	const (
+		thread = "01a06660-0000-7000-8000-000000000001"
+		turn   = "01a06660-0000-7000-8000-000000000002"
+		other  = "01a06660-0000-7000-8000-000000000003"
+		key    = "sk-codex2api-fixture"
+	)
+	digest := sha256.Sum256([]byte(key))
+	configurePolicyTest(t, []newAPIPolicyBinding{{
+		PlatformID: "primary-newapi", Target: "http://127.0.0.1:18095",
+		CodexKeyFingerprint: hex.EncodeToString(digest[:]), Secret: "0123456789abcdef0123456789abcdef", Enabled: true,
+	}})
+	for _, tc := range []struct {
+		name, trigger, parent, ancestor string
+		user                            bool
+	}{
+		{"manual", "composer", "", turn, true},
+		{"queued", "composer_queue", "", "", true},
+		{"creation", "app_tool_create_thread", other, other, false},
+		{"follow_up", "app_tool_send_message", other, other, false},
+		{"missing_trigger", "", "", turn, false},
+		{"has_parent", "composer", other, turn, false},
+		{"foreign_root", "composer", "", other, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metadata, err := common2.Marshal(map[string]string{
+				"session_id": thread, "thread_id": thread, "turn_id": turn, "thread_source": "agent_created_thread",
+				"request_kind": "turn", "turn_trigger": tc.trigger, "root_turn_id": tc.ancestor, "parent_turn_id": tc.parent,
+			})
+			require.NoError(t, err)
+			client, err := common2.Marshal(map[string]string{"x-codex-turn-metadata": string(metadata)})
+			require.NoError(t, err)
+			body := []byte(`{"input":"hello","model":"gpt-5.6-sol","client_metadata":` + string(client) + `}`)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			defer common2.CleanupBodyStorage(c)
+			resolution := ResolveCodexRootSessionForDistribution(c)
+			require.True(t, resolution.Resolved)
+			assert.Equal(t, !tc.user, IsCodexBackgroundRequest(resolution))
+			assert.Equal(t, thread, resolution.RootID)
+			info := &relaycommon.RelayInfo{
+				UserId: 42, UserGroup: "pro", RequestId: "test-" + tc.name, OriginModelName: "gpt-5.6-sol",
+				RelayFormat: types.RelayFormatOpenAIResponses, FinalRequestRelayFormat: types.RelayFormatOpenAIResponses,
+				Request:     &dto.OpenAIResponsesRequest{ClientMetadata: client},
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 7, ApiKey: key, UpstreamModelName: "gpt-5.6-sol"},
+			}
+			req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:18095/v1/responses", bytes.NewReader(body))
+			require.NoError(t, err)
+			require.NoError(t, applyNewAPIPolicyHeaders(c, req, info, bytes.NewReader(body)))
+			raw, err := base64.RawURLEncoding.DecodeString(req.Header.Get("X-NewAPI-Policy-Meta"))
+			require.NoError(t, err)
+			var meta newAPIPolicyMeta
+			require.NoError(t, common2.Unmarshal(raw, &meta))
+			assert.Equal(t, thread, meta.RootSessionID)
+			assert.Equal(t, resolution.ThreadSource, meta.ThreadSource)
+			if tc.user {
+				assert.Equal(t, "user", meta.ThreadSource)
+				assert.Empty(t, meta.PassiveFeature)
+				assert.Empty(t, meta.SessionAccounting)
+			} else {
+				assert.Equal(t, "agent_created_thread", meta.ThreadSource)
+				assert.Equal(t, "independent_internal", meta.PassiveFeature)
+				assert.Equal(t, "bypass", meta.SessionAccounting)
+			}
+		})
+	}
+}
 
 func TestResolveCodexRootSessionCollectsTurnLineageAndCanonicalFork(t *testing.T) {
 	const (

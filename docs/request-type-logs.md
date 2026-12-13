@@ -1,5 +1,13 @@
 # 请求类型日志
 
+## 智能体创建的聊天
+
+桌面端在创建后保留 `thread_source=agent_created_thread`。当本轮触发方式为 `composer` 或 `composer_queue`、请求类型为 `turn`、当前线程等于根会话且无父轮次或其他根轮次时，New API 将其作为用户请求执行模型权限、并发和窗口检查。签名策略中的有效来源为 `user`，原始请求正文和客户端元数据保持不变。
+
+智能体创建聊天和向已有聊天发消息仍按后台入口转发。Codex2 可以根据已验证的轮次关联优先使用创建者账号，同时保留新聊天自己的线程和历史。排查时用请求号关联 Codex2，查看 `background_root_routing.turn_origin`、`turn_preference` 和实际选中的账号。New API 的「独立后台」分类本身无法说明最终选号。
+
+## 日志字段
+
 管理员的用量日志新增「请求类型」列，消费成功和失败日志均记录。数据保存在现有 `other.admin_info.request_classification` 中，无需日志表新增列。普通用户日志沿用原有规则隐藏 `admin_info`。
 
 中文界面显示「用户请求、相关后台、独立后台、压缩」等分类；普通请求不再重复显示 `user` 来源行。翻译与项目其他词条一样存放在语言文件的 `translation` 下。

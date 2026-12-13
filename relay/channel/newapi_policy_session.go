@@ -575,6 +575,17 @@ func analyzeNewAPIPolicyRootSession(c *gin.Context, info *relaycommon.RelayInfo,
 		requestKind:         evidence.requestKinds.resolved(),
 		subagentKind:        evidence.subagents.value,
 	}
+	// The desktop retains the creation source for the whole chat. An ordinary
+	// composer turn starts its own user window, even when an agent created it.
+	// Normalize only the routing role; never rewrite native client metadata.
+	if result.threadSource == "agent_created_thread" &&
+		(result.turnTrigger == "composer" || result.turnTrigger == "composer_queue") &&
+		result.requestKind == "turn" && result.relation == newAPIPolicyRootSessionRelationRoot &&
+		result.threadID == result.rootID && validNewAPIPolicyRootSessionUUID(result.threadID) &&
+		!result.turnLineageConflict && result.parentTurnID == "" &&
+		(result.rootTurnID == "" || result.rootTurnID == result.turnID) {
+		result.threadSource = "user"
+	}
 	if state == newAPIPolicyRootSessionResolved && independentUserFork(evidence) {
 		result.independentRoot = true
 		result.policyParentID = result.forkedFromID
