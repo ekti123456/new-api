@@ -140,6 +140,9 @@ type newAPIPolicyRequestContextKey struct{}
 const newAPIPolicyRequestContextGinKey = "newapi_codex2api_policy_request_context"
 
 type newAPIPolicyMeta struct {
+	// The server-selected channel pool is independent of the downstream key's
+	// own groups. Only the signed policy envelope may carry this decision.
+	UARouted               bool `json:"ua_routed,omitempty"`
 	CYBReview              bool `json:"cyb_review"`
 	ReviewFrames           bool `json:"review_frames,omitempty"`
 	IndependentRootVersion int  `json:"independent_root_version,omitempty"`
@@ -300,6 +303,7 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	}, "\n")
 
 	meta := newAPIPolicyMeta{
+		UARouted:     info.ChannelId > 0 && common2.GetContextKeyBool(c, constant.ContextKeyChannelAffinityUserAgentRouted),
 		ReviewFrames: method == http.MethodGet && c.GetBool("responses_websocket"),
 		CYBReview:    common2.GetContextKeyBool(c, constant.ContextKeyCYBCodexReview),
 		PreserveUpstreamSource: common2.GetContextKeyInt(c, constant.ContextKeyUserId) == info.UserId &&
