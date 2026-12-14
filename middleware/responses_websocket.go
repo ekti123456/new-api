@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -15,6 +16,24 @@ type ResponsesWSConnectionPin struct {
 	ChannelID int
 	Key       string
 	KeyIndex  int
+}
+
+// ResponsesWSChannelAllowed applies the same rule during distribution and
+// connection reuse. Only this frame's verified Codex destination may serve a
+// delegated background model that is absent from the ordinary model list.
+func ResponsesWSChannelAllowed(c *gin.Context, channel *model.Channel, group, modelName, key string) bool {
+	if c == nil || channel == nil || group == "" || modelName == "" {
+		return false
+	}
+	if !common.GetContextKeyBool(c, constant.ContextKeyCodexBackgroundDelegated) {
+		return model.IsChannelEnabledForGroupModel(group, modelName, channel.Id)
+	}
+	value, _ := c.Get(codexFallbackChannelKeyContextKey)
+	authorized, ok := value.(codexFallbackChannelKey)
+	return ok && authorized.channelID == channel.Id && authorized.key == key && key != "" &&
+		slices.Contains(channel.GetGroups(), group) &&
+		(!channel.UARoutingOnly || service.IsUserAgentRoutingChannelConfigured(c, group, channel.Id)) &&
+		relaychannel.IsCodex2APIPolicyDestination(channel.GetBaseURL(), key)
 }
 
 func responsesWSChannelPin(c *gin.Context, modelName string) (*model.Channel, string, error) {
@@ -40,9 +59,7 @@ func responsesWSChannelPin(c *gin.Context, modelName string) (*model.Channel, st
 		groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
 	}
 	for _, allowed := range groups {
-		backgroundAllowed := common.GetContextKeyBool(c, constant.ContextKeyCodexBackgroundDelegated) &&
-			slices.Contains(channel.GetGroups(), allowed)
-		if backgroundAllowed || model.IsChannelEnabledForGroupModel(allowed, modelName, channel.Id) {
+		if ResponsesWSChannelAllowed(c, channel, allowed, modelName, key) {
 			if group == "auto" {
 				common.SetContextKey(c, constant.ContextKeyAutoGroup, allowed)
 			}

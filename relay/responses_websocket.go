@@ -726,7 +726,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 		group = s.lockedGroup
 		common.SetContextKey(c, appconstant.ContextKeyAutoGroup, group)
 	}
-	if !appmodel.IsChannelEnabledForGroupModel(group, model, s.lockedChannelID) {
+	if !middleware.ResponsesWSChannelAllowed(c, channel, group, model, s.lockedKey) {
 		return types.NewErrorWithStatusCode(errors.New("the connection channel is no longer allowed for this group and model"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
 	for key, value := range s.lockedContext {
