@@ -93,7 +93,11 @@ func Distribute() func(c *gin.Context) {
 				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": usingGroup, "Model": modelRequest.Model}), types.ErrorCodeModelNotFound)
 				return
 			}
-			rootChannel, rootSelectedGroup, rootBindingFound, rootErr = prepareCodexRootChannelRoute(c, rootSession, modelRequest.Model, usingGroup)
+			if rootSession.ChatThreadCandidate {
+				rootChannel, rootSelectedGroup, rootBindingFound, rootErr = prepareCodexChatThreadRoute(c, &rootSession, modelRequest.Model, usingGroup)
+			} else {
+				rootChannel, rootSelectedGroup, rootBindingFound, rootErr = prepareCodexRootChannelRoute(c, rootSession, modelRequest.Model, usingGroup)
+			}
 			if rootErr != nil {
 				// A stale root channel may be disabled, out of quota, fail the current
 				// model/group/UA filter, or have an invalidated key. Only an ordinary

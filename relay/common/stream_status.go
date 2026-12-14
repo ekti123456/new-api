@@ -185,6 +185,28 @@ func (s *StreamStatus) IsNormalEnd() bool {
 		s.EndReason == StreamEndReasonHandlerStop
 }
 
+// CompletedChatTurn is stricter than IsNormalEnd. A clean EOF after partial
+// output is not proof that the upstream accepted and completed the turn.
+func (s *StreamStatus) CompletedChatTurn() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.EndError != nil || s.ErrorCount != 0 || s.delivery.ClientCanceledAt != 0 {
+		return false
+	}
+	switch s.delivery.TerminalEvent {
+	case "":
+		return s.EndReason == StreamEndReasonDone
+	case "response.completed", "response.done":
+		return s.delivery.TerminalWrite == "flushed" &&
+			(s.delivery.ResponseStatus == "" || s.delivery.ResponseStatus == "completed")
+	default:
+		return false
+	}
+}
+
 func (s *StreamStatus) Summary() string {
 	if s == nil {
 		return "StreamStatus<nil>"

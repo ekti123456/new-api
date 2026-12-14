@@ -213,6 +213,38 @@ func requestCanUseStoredCodexGroup(c *gin.Context, usingGroup, storedGroup strin
 	return slices.Contains(service.GetRequestAutoGroups(c, userGroup), storedGroup)
 }
 
+func codexChatMainTurn(c *gin.Context, rootID, modelName string) service.CodexChatMainTurn {
+	return service.CodexChatMainTurn{
+		UserID:  common.GetContextKeyInt(c, constant.ContextKeyUserId),
+		TokenID: common.GetContextKeyInt(c, constant.ContextKeyTokenId),
+		RootID:  rootID, Model: modelName, UserAgent: c.Request.UserAgent(),
+		UARoutingOnly: common.GetContextKeyBool(c, constant.ContextKeyChannelAffinityUserAgentRouted),
+	}
+}
+
+// A recent turn can only corroborate the exact root supplied by the client.
+// The normal model, token, group and key checks still apply to this thread.
+func prepareCodexChatThreadRoute(c *gin.Context, resolution *relaychannel.CodexRootSessionResolution, modelName, usingGroup string) (*model.Channel, string, bool, error) {
+	turn := codexChatMainTurn(c, resolution.SessionID, modelName)
+	expected, found, err := turn.BindingForThread(c.Request.Context(), resolution.ThreadID)
+	if err != nil || !found {
+		return nil, "", false, err
+	}
+	trial := *resolution
+	trial.RootID, trial.Resolved, trial.Related, trial.IdentityConflict = turn.RootID, true, true, false
+	channel, group, found, err := prepareCodexRootChannelRoute(c, trial, modelName, usingGroup)
+	if err != nil || !found {
+		return nil, "", found, err
+	}
+	raw, _ := c.Get(codexRootChannelRouteContextKey)
+	route, ok := raw.(codexRootChannelRoute)
+	if !ok || route.binding != expected {
+		return nil, "", true, service.ErrCodexRootChannelBindingConflict
+	}
+	relaychannel.ConfirmCodexChatThread(c, resolution, turn, expected)
+	return channel, group, true, nil
+}
+
 func prepareCodexRootChannelRoute(c *gin.Context, resolution relaychannel.CodexRootSessionResolution, modelName, usingGroup string) (*model.Channel, string, bool, error) {
 	if c == nil {
 		return nil, "", false, nil
@@ -954,5 +986,19 @@ func recordCodexRootChannelBinding(c *gin.Context, resolution relaychannel.Codex
 	if err := service.StoreCodexRootChannelBinding(userID, rootID, binding); err != nil {
 		common.SysError(fmt.Sprintf("store Codex root channel binding failed: user=%d channel=%d err=%v", userID, binding.ChannelID, err))
 		return
+	}
+	if !c.GetBool(common.CodexChatTurnCompletedKey) || c.Request == nil || c.Request.Method != http.MethodPost || c.Request.URL.Path != "/v1/chat/completions" ||
+		c.Writer.Status() < http.StatusOK || c.Writer.Status() >= http.StatusMultipleChoices ||
+		c.IsAborted() || len(c.Errors) > 0 || c.Request.Context().Err() != nil ||
+		resolution.Related || resolution.IndependentRoot || resolution.IdentityConflict || resolution.TurnLineageConflict ||
+		resolution.ThreadSource != "user" || resolution.RequestKind != "turn" || resolution.SubagentKind != "" ||
+		resolution.SessionID != rootID || resolution.ThreadID != rootID {
+		return
+	}
+	if _, failed := common.GetCodexUpstreamError(c, binding.ChannelID); failed {
+		return
+	}
+	if err := codexChatMainTurn(c, rootID, requestModel).Record(binding); err != nil {
+		common.SysError(fmt.Sprintf("store Codex Chat main turn failed: user=%d channel=%d err=%v", userID, binding.ChannelID, err))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -11,12 +12,18 @@ import (
 	"github.com/QuantumNous/new-api/internal/codexfork"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
 const maxNewAPIPolicyEmbeddedMetadataBytes = 1 << 20
+
+const (
+	chatClientMetadataKey  = "newapi_chat_client_metadata"
+	confirmedChatThreadKey = "newapi_confirmed_chat_thread"
+)
 
 const (
 	newAPIPolicyRootSessionResolved        = "resolved"
@@ -218,6 +225,8 @@ type newAPIPolicyRootSessionEvidence struct {
 }
 
 type newAPIPolicyRootSessionResolution struct {
+	confirmedChatThread bool
+	reason              string
 	independentRoot     bool
 	policyParentID      string
 	rootID              string
@@ -241,6 +250,9 @@ type newAPIPolicyRootSessionResolution struct {
 // parent/fork carrier, or subagent marker proves that this is a derived request;
 // thread_source alone is never sufficient.
 type CodexRootSessionResolution struct {
+	// A candidate alone confers no relationship or model privileges. The
+	// distributor must verify the prior, exact user/token/channel binding.
+	ChatThreadCandidate bool
 	IndependentRoot     bool
 	PolicyParentID      string
 	SessionID           string
@@ -291,11 +303,31 @@ func ResolveCodexRootSessionForDistribution(c *gin.Context) CodexRootSessionReso
 	}
 	info := &relaycommon.RelayInfo{}
 	if c != nil {
-		if err := common2.UnmarshalBodyReusable(c, &request); err == nil {
+		err := common2.UnmarshalBodyReusable(c, &request)
+		if err == nil {
 			info.Request = &request.OpenAIResponsesRequest
 			trigger := bytes.TrimSpace(request.CompactionTrigger)
 			if len(trigger) > 0 && !bytes.Equal(trigger, []byte("null")) && !bytes.Equal(trigger, []byte("false")) {
 				c.Set(common2.CodexProtocolCompactionKey, true)
+			}
+		}
+		// Chat DTOs discard client_metadata during conversion. Retain this
+		// bounded field for policy signing only, without changing the payload.
+		if isChatCompletionIngress(c) {
+			raw := request.ClientMetadata
+			if err != nil {
+				// Some Chat fields have a different type in the Responses DTO.
+				var chat struct {
+					ClientMetadata json.RawMessage `json:"client_metadata"`
+				}
+				if common2.UnmarshalBodyReusable(c, &chat) == nil {
+					raw = chat.ClientMetadata
+				}
+			}
+			if len(raw) > maxNewAPIPolicyEmbeddedMetadataBytes {
+				c.Set(chatClientMetadataKey, chatMetadata{invalid: true})
+			} else {
+				c.Set(chatClientMetadataKey, chatMetadata{raw: raw})
 			}
 		}
 	}
@@ -314,6 +346,7 @@ func ResolveCodexRootSessionForDistribution(c *gin.Context) CodexRootSessionReso
 		session.conflict = true
 	}
 	return CodexRootSessionResolution{
+		ChatThreadCandidate: resolution.state == newAPIPolicyRootSessionConflict && evidence.isUnlinkedChatThread(c),
 		IndependentRoot:     resolution.independentRoot || independentCodexRootVersion(c) == codexfork.Version,
 		PolicyParentID:      independentCodexPolicyParent(c),
 		SessionID:           session.resolved(),
@@ -421,9 +454,9 @@ func applyCodexPassiveRootSessionOverride(c *gin.Context, resolution newAPIPolic
 	if c == nil {
 		return resolution
 	}
-	common2.ObserveCodexRequestClassification(c, resolution.threadSource, resolution.requestKind, resolution.subagentKind, resolution.state, resolution.relation == newAPIPolicyRootSessionRelationRelated)
+	common2.ObserveCodexRequestClassification(c, resolution.threadSource, resolution.requestKind, resolution.subagentKind, resolution.state, resolution.relation == newAPIPolicyRootSessionRelationRelated, resolution.reason)
 	defer func() {
-		common2.ObserveCodexRequestClassification(c, resolution.threadSource, resolution.requestKind, resolution.subagentKind, resolution.state, resolution.relation == newAPIPolicyRootSessionRelationRelated)
+		common2.ObserveCodexRequestClassification(c, resolution.threadSource, resolution.requestKind, resolution.subagentKind, resolution.state, resolution.relation == newAPIPolicyRootSessionRelationRelated, resolution.reason)
 	}()
 	raw, found := c.Get(codexPassiveRootSessionOverrideContextKey)
 	override, ok := raw.(codexPassiveRootSessionOverride)
@@ -433,6 +466,7 @@ func applyCodexPassiveRootSessionOverride(c *gin.Context, resolution newAPIPolic
 	}
 	resolution.rootID = override.rootID
 	resolution.state = newAPIPolicyRootSessionResolved
+	resolution.reason = ""
 	resolution.relation = override.relation
 	if override.labelsSet {
 		resolution.threadSource = override.threadSource
@@ -550,6 +584,12 @@ func analyzeNewAPIPolicyRootSession(c *gin.Context, info *relaycommon.RelayInfo,
 	currentSessionID = normalizeNewAPIPolicyRootSessionValue(currentSessionID)
 	evidence := collectNewAPIPolicyRootSessionEvidence(c, info)
 	rootID, state := resolveNewAPIPolicyRootSessionEvidence(c, evidence, currentSessionID)
+	confirmed := false
+	if state == newAPIPolicyRootSessionConflict && evidence.isUnlinkedChatThread(c) {
+		if proof, ok := confirmedChatThread(c); ok && proof.turn.RootID == evidence.headerSessions.value && proof.threadID == evidence.threads.value {
+			rootID, state, confirmed = evidence.headerSessions.value, newAPIPolicyRootSessionResolved, true
+		}
+	}
 	relation := ""
 	if state == newAPIPolicyRootSessionResolved {
 		leafID, leafConflict := newAPIPolicyOneLeaf(evidence)
@@ -560,6 +600,7 @@ func analyzeNewAPIPolicyRootSession(c *gin.Context, info *relaycommon.RelayInfo,
 		}
 	}
 	result := newAPIPolicyRootSessionResolution{
+		confirmedChatThread: confirmed,
 		rootID:              rootID,
 		threadID:            evidence.threads.resolved(),
 		windowID:            evidence.windowIDs.resolved(),
@@ -574,6 +615,11 @@ func analyzeNewAPIPolicyRootSession(c *gin.Context, info *relaycommon.RelayInfo,
 		threadSource:        evidence.threadSources.resolved(),
 		requestKind:         evidence.requestKinds.resolved(),
 		subagentKind:        evidence.subagents.value,
+	}
+	if confirmed {
+		result.reason = "chat_confirmed_root"
+	} else if state == newAPIPolicyRootSessionConflict {
+		result.reason = evidence.conflictReason()
 	}
 	// The desktop retains the creation source for the whole chat. An ordinary
 	// composer turn starts its own user window, even when an agent created it.
@@ -703,10 +749,97 @@ func collectNewAPIPolicyRootSessionEvidence(c *gin.Context, info *relaycommon.Re
 		}
 	}
 
-	if raw := newAPIPolicyClientMetadata(info); len(raw) > 0 {
+	raw := newAPIPolicyClientMetadata(info)
+	if original := chatClientMetadata(c); original.invalid {
+		evidence.metadataBroken = true
+	} else if len(original.raw) > 0 && !bytes.Equal(original.raw, raw) {
+		evidence.addClientMetadata(original.raw, true, 0)
+	}
+	if len(raw) > 0 {
 		evidence.addClientMetadata(raw, true, 0)
 	}
 	return evidence
+}
+
+func isChatCompletionIngress(c *gin.Context) bool {
+	return c != nil && c.Request != nil && c.Request.Method == http.MethodPost &&
+		c.Request.URL != nil && c.Request.URL.Path == "/v1/chat/completions"
+}
+
+type chatMetadata struct {
+	raw     json.RawMessage
+	invalid bool
+}
+
+func chatClientMetadata(c *gin.Context) chatMetadata {
+	if !isChatCompletionIngress(c) {
+		return chatMetadata{}
+	}
+	v, _ := c.Get(chatClientMetadataKey)
+	metadata, _ := v.(chatMetadata)
+	return metadata
+}
+
+// The desktop can send a fresh thread on a known session through Chat
+// Completions without a parent header. Never repair contradictory carriers,
+// explicit lineage, other clients, or a different window on the same thread.
+func (e newAPIPolicyRootSessionEvidence) isUnlinkedChatThread(c *gin.Context) bool {
+	if !isChatCompletionIngress(c) || !strings.HasPrefix(c.Request.UserAgent(), "Codex Desktop/") ||
+		c.GetBool(common2.CodexProtocolCompactionKey) || independentCodexRootVersion(c) != 0 ||
+		e.conflict() || e.windowIDs.conflict || e.headerSessions.nonCanonicalUUID ||
+		e.threads.nonCanonicalUUID || e.clientRequests.nonCanonicalUUID ||
+		e.parents.value != "" || e.forkedFrom.value != "" || e.subagents.present ||
+		e.metadataRoots.value != "" || e.threadSources.value != "" || e.requestKinds.value != "" ||
+		e.threadSources.conflict || e.requestKinds.conflict || e.turnTriggers.conflict ||
+		e.turns != (newAPIPolicyTurnEvidence{}) || e.parentTurns != (newAPIPolicyTurnEvidence{}) ||
+		e.rootTurns != (newAPIPolicyTurnEvidence{}) || e.turnTriggers.value != "" {
+		return false
+	}
+	root, rootErr := uuid.Parse(e.headerSessions.value)
+	leaf, leafErr := uuid.Parse(e.threads.value)
+	if rootErr != nil || leafErr != nil || root.Version() != 7 || leaf.Version() != 7 || root == leaf ||
+		root.Variant() != uuid.RFC4122 || leaf.Variant() != uuid.RFC4122 {
+		return false
+	}
+	for _, name := range []string{"X-NewAPI-Conversation-ID", "Conversation-Id", "Conversation_id", "X-Session-ID", "OpenAI-Session-ID"} {
+		for _, v := range c.Request.Header.Values(name) {
+			if v = strings.TrimSpace(v); v != "" && !strings.EqualFold(v, e.headerSessions.value) {
+				return false
+			}
+		}
+	}
+	return e.windowIDs.value == e.threads.value+":0" &&
+		(e.clientRequests.value == "" || e.clientRequests.value == e.threads.value) &&
+		strings.EqualFold(e.headerSessions.value, strings.TrimSpace(c.GetHeader("Session-Id"))) &&
+		e.threads.value == strings.ToLower(strings.TrimSpace(c.GetHeader("Thread-Id"))) &&
+		e.windowIDs.value == strings.ToLower(strings.TrimSpace(c.GetHeader("X-Codex-Window-Id")))
+}
+
+type chatThreadProof struct {
+	turn     service.CodexChatMainTurn
+	threadID string
+	binding  service.CodexRootChannelBinding
+}
+
+func confirmedChatThread(c *gin.Context) (chatThreadProof, bool) {
+	if !isChatCompletionIngress(c) {
+		return chatThreadProof{}, false
+	}
+	v, _ := c.Get(confirmedChatThreadKey)
+	proof, ok := v.(chatThreadProof)
+	return proof, ok
+}
+
+// ConfirmCodexChatThread is called only after the distributor has rechecked
+// a prior successful main turn. Keep the leaf distinct and unprivileged.
+func ConfirmCodexChatThread(c *gin.Context, resolution *CodexRootSessionResolution, turn service.CodexChatMainTurn, binding service.CodexRootChannelBinding) {
+	if resolution == nil || !resolution.ChatThreadCandidate || !isChatCompletionIngress(c) || turn.RootID != resolution.SessionID {
+		return
+	}
+	c.Set(confirmedChatThreadKey, chatThreadProof{turn: turn, threadID: resolution.ThreadID, binding: binding})
+	resolution.RootID = resolution.SessionID
+	resolution.IdentityConflict, resolution.Resolved, resolution.Related = false, true, true
+	common2.ObserveCodexRequestClassification(c, "", "", "", newAPIPolicyRootSessionResolved, true, "chat_confirmed_root")
 }
 
 func resolveNewAPIPolicyRootSessionEvidence(c *gin.Context, evidence newAPIPolicyRootSessionEvidence, currentSessionID string) (string, string) {
@@ -784,6 +917,33 @@ func resolveNewAPIPolicyRootSessionEvidence(c *gin.Context, evidence newAPIPolic
 
 func (e *newAPIPolicyRootSessionEvidence) conflict() bool {
 	return e == nil || e.metadataBroken || e.subagents.broken || e.headerSessions.conflict || e.parents.conflict || e.forkedFrom.conflict || e.metadataRoots.conflict || e.threads.conflict || e.clientRequests.conflict || e.windows.conflict
+}
+
+// Only log fixed field categories. Session values and request content must
+// never be copied into the administrator classification.
+func (e newAPIPolicyRootSessionEvidence) conflictReason() string {
+	leaf, mismatch := newAPIPolicyOneLeaf(e)
+	switch {
+	case e.metadataBroken || e.subagents.broken:
+		return "malformed_metadata"
+	case e.headerSessions.conflict || e.metadataRoots.conflict:
+		return "multiple_sessions"
+	case e.parents.conflict || e.forkedFrom.conflict:
+		return "multiple_parents"
+	case e.threads.conflict || e.clientRequests.conflict || e.windows.conflict || mismatch:
+		return "thread_client_window_mismatch"
+	case e.headerSessions.value != "" && e.metadataRoots.value != "" && e.headerSessions.value != e.metadataRoots.value:
+		return "header_metadata_mismatch"
+	case leaf == "":
+		return "missing_thread"
+	case !validNewAPIPolicyRootSessionUUID(leaf) || e.headerSessions.value != "" && !validNewAPIPolicyRootSessionUUID(e.headerSessions.value) ||
+		e.metadataRoots.value != "" && !validNewAPIPolicyRootSessionUUID(e.metadataRoots.value):
+		return "invalid_session_or_thread"
+	case e.parents.value == "" && e.forkedFrom.value == "" && !e.subagents.present:
+		return "missing_parent_evidence"
+	default:
+		return "invalid_lineage"
+	}
 }
 
 func (e *newAPIPolicyRootSessionEvidence) addTurnMetadata(raw []byte, present bool) {

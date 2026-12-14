@@ -176,9 +176,12 @@ type newAPIPolicyMeta struct {
 	// is never inferred from thread_source alone, so a client cannot exempt an
 	// ordinary request merely by inventing a future source label.
 	RootSessionRelation string `json:"root_session_relation,omitempty"`
-	ThreadSource        string `json:"thread_source,omitempty"`
-	RequestKind         string `json:"request_kind,omitempty"`
-	SubagentKind        string `json:"subagent_kind,omitempty"`
+	// ChatThreadID preserves the exact leaf when a Chat conversion drops
+	// client_metadata. It is accepted only within the signed policy.
+	ChatThreadID string `json:"chat_thread_id,omitempty"`
+	ThreadSource string `json:"thread_source,omitempty"`
+	RequestKind  string `json:"request_kind,omitempty"`
+	SubagentKind string `json:"subagent_kind,omitempty"`
 	// SessionAccounting is a signed, gateway-derived instruction for
 	// operational session/window accounting. Clients cannot activate it with a
 	// bare header because Codex2API accepts it only inside verified policy meta.
@@ -239,13 +242,23 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 		req.Header.Del(name)
 	}
 
+	proof, confirmed := confirmedChatThread(c)
 	if !cfg.Enabled || c == nil || info == nil || info.ChannelMeta == nil {
+		if confirmed {
+			return fmt.Errorf("chat thread requires signed policy forwarding")
+		}
 		if info != nil && info.WindowBilling != nil {
 			return fmt.Errorf("window billing requires signed policy forwarding")
 		}
 		return nil
 	}
 	binding, found := matchNewAPIPolicyBinding(cfg.Bindings, req.URL, info.ApiKey)
+	if confirmed && (!found || info.UserId != proof.turn.UserID || info.TokenId != proof.turn.TokenID ||
+		info.OriginModelName != proof.turn.Model || info.ChannelId != proof.binding.ChannelID ||
+		c.Request.UserAgent() != proof.turn.UserAgent ||
+		fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(info.ApiKey)))) != proof.binding.KeyFingerprint) {
+		return fmt.Errorf("chat thread authorization changed before dispatch")
+	}
 	if !found {
 		if info.WindowBilling != nil {
 			return fmt.Errorf("window billing requires the original signed destination")
@@ -322,7 +335,11 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	if sessionID != "" {
 		meta.SessionFingerprint = newAPIPolicySessionFingerprint(binding.Secret, binding.PlatformID, userID, sessionID)
 	}
-	rootSession := applyCodexPassiveRootSessionOverride(c, analyzeNewAPIPolicyRootSession(c, info, sessionID))
+	native := analyzeNewAPIPolicyRootSession(c, info, sessionID)
+	rootSession := applyCodexPassiveRootSessionOverride(c, native)
+	if confirmed && (!native.confirmedChatThread || native != rootSession || meta.RootAssociation != "") {
+		return fmt.Errorf("chat thread identity changed before dispatch")
+	}
 	if rootSession.independentRoot {
 		meta.IndependentRootVersion = 1
 		meta.PolicyParentSessionID = rootSession.policyParentID
@@ -336,6 +353,17 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	if rootSession.state == newAPIPolicyRootSessionResolved {
 		meta.RootSessionID = rootSession.rootID
 		meta.RootSessionFingerprint = newAPIPolicyRootSessionFingerprint(binding.PlatformID, userID, rootSession.rootID)
+		if isChatCompletionIngress(c) && method == http.MethodPost && path == "/v1/chat/completions" &&
+			native == rootSession && meta.IndependentRootVersion == 0 && meta.RootSessionRelation == newAPIPolicyRootSessionRelationRelated &&
+			meta.TokenID > 0 && meta.ChannelID > 0 && meta.RootAssociation == "" && native.threadID != native.rootID &&
+			validNewAPIPolicyRootSessionUUID(native.threadID) && validNewAPIPolicyRootSessionUUID(native.rootID) {
+			switch {
+			case native.confirmedChatThread:
+				meta.ChatThreadID, meta.RootAssociation = native.threadID, "chat_confirmed_root"
+			case len(chatClientMetadata(c).raw) > 0:
+				meta.ChatThreadID, meta.RootAssociation = native.threadID, "chat_client_metadata"
+			}
+		}
 		if strings.EqualFold(strings.TrimSpace(rootSession.threadSource), "user") && strings.TrimSpace(rootSession.subagentKind) == "" {
 			meta.ForkedFromSessionFingerprint = newAPIPolicyRootSessionFingerprint(binding.PlatformID, userID, rootSession.forkedFromID)
 		}
@@ -466,6 +494,9 @@ func newAPIPolicyInstallationID(c *gin.Context, info *relaycommon.RelayInfo) str
 				}
 			}
 		}
+	}
+	if value := findNewAPIPolicyInstallationID(chatClientMetadata(c).raw, 0); value != "" {
+		return value
 	}
 	if raw := newAPIPolicyClientMetadata(info); len(raw) > 0 {
 		if value := findNewAPIPolicyInstallationID(raw, 0); value != "" {

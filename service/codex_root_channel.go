@@ -26,6 +26,7 @@ const (
 	// freshly published two-minute candidate. Later passive claims still
 	// revalidate the binding fingerprint and fail closed if this route expires.
 	codexProvisionalRootChannelCacheTTL = 3 * time.Minute
+	codexChatMainTurnTTL                = 5 * time.Minute
 	codexRootChannelRedisTimeout        = 500 * time.Millisecond
 	codexRootChannelPollInterval        = time.Second
 )
@@ -40,6 +41,64 @@ type CodexRootChannelBinding struct {
 	KeyIndex       int    `json:"key_index"`
 	KeyFingerprint string `json:"key_fingerprint"`
 	UARoutingOnly  bool   `json:"ua_routing_only"`
+}
+
+// CodexChatMainTurn is an exact successful Chat turn, not a "last request"
+// lookup. Bound the scope more tightly than ordinary root/channel affinity.
+type CodexChatMainTurn struct {
+	UserID, TokenID          int
+	RootID, Model, UserAgent string
+	UARoutingOnly            bool
+}
+
+func (turn CodexChatMainTurn) cacheKey() string {
+	if turn.UserID <= 0 || turn.TokenID <= 0 || turn.RootID == "" || turn.Model == "" ||
+		!strings.HasPrefix(turn.UserAgent, "Codex Desktop/") {
+		return ""
+	}
+	payload, err := common.Marshal(turn)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("chat-main:%x", sha256.Sum256(payload))
+}
+
+func (turn CodexChatMainTurn) Record(binding CodexRootChannelBinding) error {
+	key := turn.cacheKey()
+	if key == "" || turn.UARoutingOnly != binding.UARoutingOnly || CodexRootChannelBindingFingerprint(binding) == "" {
+		return nil
+	}
+	cache := getCodexRootChannelCache()
+	if common.RedisEnabled && common.RDB != nil {
+		payload, err := common.Marshal(binding)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), codexRootChannelRedisTimeout)
+		defer cancel()
+		return common.RDB.Set(ctx, cache.FullKey(key), payload, codexChatMainTurnTTL).Err()
+	}
+	return cache.SetWithTTL(key, binding, codexChatMainTurnTTL)
+}
+
+// BindingForThread cannot establish an association for an independent root
+// or a thread that already belongs to a different root or routing side.
+func (turn CodexChatMainTurn) BindingForThread(ctx context.Context, threadID string) (CodexRootChannelBinding, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, codexRootChannelRedisTimeout)
+	defer cancel()
+	binding, found, err := loadCodexRootChannelBindingCacheValue(ctx, getCodexRootChannelCache(), turn.cacheKey())
+	if err != nil || !found || threadID == "" || threadID == turn.RootID || binding.UARoutingOnly != turn.UARoutingOnly {
+		return CodexRootChannelBinding{}, false, err
+	}
+	if _, owned, err := LoadCodexRootChannelBindingContext(ctx, turn.UserID, threadID); err != nil || owned {
+		return CodexRootChannelBinding{}, false, err
+	}
+	previous, linked, err := LoadCodexThreadRootBindingContext(ctx, turn.UserID, threadID)
+	if err != nil || linked && (previous.RootID != turn.RootID || previous.SelectedGroup != binding.SelectedGroup ||
+		previous.UARoutingOnly != binding.UARoutingOnly || previous.BindingFingerprint != CodexRootChannelBindingFingerprint(binding)) {
+		return CodexRootChannelBinding{}, false, err
+	}
+	return binding, true, nil
 }
 
 // CodexRootChannelBindingFingerprint identifies the complete immutable route

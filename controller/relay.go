@@ -304,6 +304,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if newAPIError == nil {
 			if diagnostic, ok := common.GetCodexDispatchDiagnostic(c, relayInfo.ChannelId, http.StatusServiceUnavailable); ok && diagnostic.Stream {
 				perfmetrics.RecordRelayError(c, relayInfo, types.NewErrorWithStatusCode(errors.New("Request temporarily unavailable"), types.ErrorCodeBadResponseStatusCode, http.StatusServiceUnavailable))
+			} else if c.Request.URL.Path == "/v1/chat/completions" && !relayInfo.EmptyUpstreamResponse && !relayInfo.UsagePendingReview &&
+				(!relayInfo.IsStream || relayInfo.StreamStatus.CompletedChatTurn()) {
+				// A stream may have already committed HTTP 200 before an error.
+				// Only a completed relay can corroborate a later desktop thread.
+				c.Set(common.CodexChatTurnCompletedKey, true)
 			}
 			relayInfo.LastError = nil
 			return

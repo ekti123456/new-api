@@ -8,6 +8,7 @@ import (
 
 const codexRequestClassificationKey = "codex_request_classification"
 const CodexProtocolCompactionKey = "codex_protocol_compaction"
+const CodexChatTurnCompletedKey = "codex_chat_turn_completed"
 
 // Diagnostic protocol labels only. No prompt, credentials or session IDs.
 type CodexRequestClassification struct {
@@ -17,10 +18,11 @@ type CodexRequestClassification struct {
 	RequestKind  string `json:"request_kind,omitempty"`
 	SubagentKind string `json:"subagent_kind,omitempty"`
 	RootState    string `json:"root_state,omitempty"`
+	RootReason   string `json:"root_reason,omitempty"`
 	Related      bool   `json:"related"`
 }
 
-func ObserveCodexRequestClassification(c *gin.Context, source, kind, subagent, rootState string, related bool) {
+func ObserveCodexRequestClassification(c *gin.Context, source, kind, subagent, rootState string, related bool, reason ...string) {
 	if c == nil {
 		return
 	}
@@ -37,6 +39,9 @@ func ObserveCodexRequestClassification(c *gin.Context, source, kind, subagent, r
 		return value
 	}
 	observation := CodexRequestClassification{Type: "unknown", ThreadSource: label(source), RequestKind: label(kind), SubagentKind: label(subagent), RootState: label(rootState), Related: related}
+	if len(reason) > 0 {
+		observation.RootReason = label(reason[0])
+	}
 	compactEndpoint := c.Request != nil && c.Request.URL != nil && strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses/compact")
 	switch {
 	case observation.RequestKind == "compaction" || compactEndpoint || c.GetBool(CodexProtocolCompactionKey):
