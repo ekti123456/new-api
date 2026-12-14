@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -37,7 +38,7 @@ end
 return {1, count, ttl}
 `
 
-var inMemoryRateLimiter common.InMemoryRateLimiter
+var inMemoryRateLimiter = new(common.InMemoryRateLimiter)
 
 var defNext = func(c *gin.Context) {
 	c.Next()
@@ -152,7 +153,7 @@ type CriticalRateLimitStatus struct {
 
 // Administration only: inspecting a login limiter must never consume a slot.
 func GetCriticalRateLimitStatus(ctx context.Context, ip string) (CriticalRateLimitStatus, error) {
-	result := CriticalRateLimitStatus{Enabled: common.CriticalRateLimitEnable, Limit: common.CriticalRateLimitNum, Scope: "instance"}
+	result := CriticalRateLimitStatus{Enabled: common.CriticalRateLimitEnable.Load(), Limit: common.CriticalRateLimitNum, Scope: "instance"}
 	if common.RedisEnabled {
 		result.Scope = "redis"
 	}
@@ -216,25 +217,27 @@ func rateLimitFactory(maxRequestNum int, duration int64, mark string) func(c *gi
 	}
 }
 
-func GlobalWebRateLimit() func(c *gin.Context) {
-	if common.GlobalWebRateLimitEnable {
-		return rateLimitFactory(common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration, "GW")
+// Routes are registered once. Read the switch for each request so disabled
+// limits skip both the counter and any existing block until enabled again.
+func switchableIPRateLimit(enabled *atomic.Bool, limit int, duration int64, mark string) gin.HandlerFunc {
+	check := rateLimitFactory(limit, duration, mark)
+	return func(c *gin.Context) {
+		if enabled.Load() {
+			check(c)
+		}
 	}
-	return defNext
+}
+
+func GlobalWebRateLimit() func(c *gin.Context) {
+	return switchableIPRateLimit(&common.GlobalWebRateLimitEnable, common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration, "GW")
 }
 
 func GlobalAPIRateLimit() func(c *gin.Context) {
-	if common.GlobalApiRateLimitEnable {
-		return rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
-	}
-	return defNext
+	return switchableIPRateLimit(&common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
 }
 
 func CriticalRateLimit() func(c *gin.Context) {
-	if common.CriticalRateLimitEnable {
-		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT")
-	}
-	return defNext
+	return switchableIPRateLimit(&common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT")
 }
 
 func DownloadRateLimit() func(c *gin.Context) {

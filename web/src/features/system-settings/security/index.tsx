@@ -26,6 +26,9 @@ import {
 
 const defaultSecuritySettings: SecuritySettings = {
   ResponsesWebSocketSettings: '{}',
+  GlobalWebRateLimitEnabled: false,
+  GlobalAPIRateLimitEnabled: false,
+  CriticalRateLimitEnabled: false,
   ModelRequestRateLimitEnabled: false,
   ModelRPMRateLimitEnabled: false,
   ModelRPMRateLimitModels: '{}',

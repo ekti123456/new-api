@@ -1,5 +1,15 @@
 {
   "translation": {
+    "IP rate limits": "IP rate limits",
+    "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.",
+    "Web pages and static files": "Web pages and static files",
+    "Limit page loads and requests for static files per IP.": "Limit page loads and requests for static files per IP.",
+    "Dashboard API": "Dashboard API",
+    "Limit dashboard and /api requests per IP, including sensitive operations.": "Limit dashboard and /api requests per IP, including sensitive operations.",
+    "Login and sensitive operations": "Login and sensitive operations",
+    "Login, registration, session refresh, password reset, usage checks and payments share an additional IP limit. Turning it off removes this protection.": "Login, registration, session refresh, password reset, usage checks and payments share an additional IP limit. Turning it off removes this protection.",
+    "Enable model request rate limiting": "Enable model request rate limiting",
+    "Model, user and token limits can still return HTTP 429 when IP rate limits are off.": "Model, user and token limits can still return HTTP 429 when IP rate limits are off.",
     "Extra model multiplier": "Extra model multiplier",
     "Before model multiplier": "Before model multiplier",
     "Prices include the model multiplier": "Prices include the model multiplier",
@@ -4889,7 +4899,6 @@
     "This channel type does not support fetching models": "This channel type does not support fetching models",
     "This channel type requires additional configuration": "This channel type requires additional configuration",
     "This confirmation unlocks payment, redemption code, subscription plan, and invitation reward features. Please read the statements carefully.": "This confirmation unlocks payment, redemption code, subscription plan, and invitation reward features. Please read the statements carefully.",
-    "This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.": "This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.",
     "This data may be unreliable, use with caution": "This data may be unreliable, use with caution",
     "This device does not support Passkey": "This device does not support Passkey",
     "This device does not support Passkey verification.": "This device does not support Passkey verification.",

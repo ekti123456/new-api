@@ -1,5 +1,15 @@
 {
   "translation": {
+    "IP rate limits": "Giới hạn tần suất theo IP",
+    "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "Các máy khách dùng chung IP sẽ dùng chung từng hạn mức đã bật. Yêu cầu vượt hạn mức sẽ nhận HTTP 429.",
+    "Web pages and static files": "Trang web và tệp tĩnh",
+    "Limit page loads and requests for static files per IP.": "Giới hạn tần suất tải trang và tệp tĩnh theo IP.",
+    "Dashboard API": "API bảng điều khiển",
+    "Limit dashboard and /api requests per IP, including sensitive operations.": "Giới hạn yêu cầu tới bảng điều khiển và /api theo IP, bao gồm cả thao tác nhạy cảm.",
+    "Login and sensitive operations": "Đăng nhập và thao tác nhạy cảm",
+    "Login, registration, session refresh, password reset, usage checks and payments share an additional IP limit. Turning it off removes this protection.": "Đăng nhập, đăng ký, làm mới phiên, đặt lại mật khẩu, kiểm tra mức sử dụng và thanh toán dùng chung một hạn mức IP bổ sung. Tắt giới hạn này sẽ bỏ lớp bảo vệ đó.",
+    "Enable model request rate limiting": "Bật giới hạn tần suất yêu cầu mô hình",
+    "Model, user and token limits can still return HTTP 429 when IP rate limits are off.": "Khi tắt giới hạn theo IP, các giới hạn theo mô hình, người dùng và mã thông báo vẫn có thể trả về HTTP 429.",
     "Extra model multiplier": "Hệ số bổ sung của mô hình",
     "Before model multiplier": "Đơn giá trước khi nhân hệ số",
     "Prices include the model multiplier": "Đơn giá đã bao gồm hệ số mô hình",
@@ -4813,7 +4823,6 @@
     "This channel type does not support fetching models": "Loại kênh này không hỗ trợ lấy mô hình",
     "This channel type requires additional configuration": "Loại kênh này yêu cầu cấu hình bổ sung",
     "This confirmation unlocks payment, redemption code, subscription plan, and invitation reward features. Please read the statements carefully.": "Xác nhận này mở khóa các tính năng thanh toán, mã đổi thưởng, gói đăng ký và phần thưởng mời. Vui lòng đọc kỹ các tuyên bố.",
-    "This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.": "Thiết lập này kiểm soát giới hạn tốc độ yêu cầu mô hình. Giới hạn tuyến Web/API được cấu hình bằng biến môi trường và vẫn có thể trả về 429.",
     "This data may be unreliable, use with caution": "Dữ liệu này có thể không đáng tin cậy, sử dụng thận trọng",
     "This device does not support Passkey": "Thiết bị này không hỗ trợ Passkey",
     "This device does not support Passkey verification.": "Thiết bị này không hỗ trợ xác minh Passkey.",

@@ -1,5 +1,15 @@
 {
   "translation": {
+    "IP rate limits": "Ограничения по IP-адресу",
+    "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "Клиенты с одним IP-адресом делят каждый включённый лимит. При превышении возвращается HTTP 429.",
+    "Web pages and static files": "Веб-страницы и статические файлы",
+    "Limit page loads and requests for static files per IP.": "Ограничивать частоту запросов страниц и статических файлов с одного IP-адреса.",
+    "Dashboard API": "API панели управления",
+    "Limit dashboard and /api requests per IP, including sensitive operations.": "Ограничивать запросы к панели управления и /api с одного IP-адреса, включая важные операции.",
+    "Login and sensitive operations": "Вход и важные операции",
+    "Login, registration, session refresh, password reset, usage checks and payments share an additional IP limit. Turning it off removes this protection.": "Вход, регистрация, обновление сеанса, сброс пароля, проверка расхода и оплата имеют общий дополнительный лимит по IP. При отключении эта защита снимается.",
+    "Enable model request rate limiting": "Ограничивать частоту запросов к моделям",
+    "Model, user and token limits can still return HTTP 429 when IP rate limits are off.": "Даже если лимиты по IP отключены, ограничения для моделей, пользователей и токенов могут привести к ответу HTTP 429.",
     "Extra model multiplier": "Дополнительный множитель модели",
     "Before model multiplier": "Цена до применения множителя",
     "Prices include the model multiplier": "Цены включают множитель модели",
@@ -4813,7 +4823,6 @@
     "This channel type does not support fetching models": "Этот тип канала не поддерживает получение моделей",
     "This channel type requires additional configuration": "Для этого типа канала требуется дополнительная конфигурация",
     "This confirmation unlocks payment, redemption code, subscription plan, and invitation reward features. Please read the statements carefully.": "Это подтверждение разблокирует функции платежей, кодов пополнения, планов подписки и наград за приглашения. Внимательно прочитайте заявления.",
-    "This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.": "Этот параметр управляет ограничением частоты запросов к моделям. Ограничение маршрутов Web/API настраивается переменными окружения и всё ещё может возвращать 429.",
     "This data may be unreliable, use with caution": "Эти данные могут быть ненадежными, используйте с осторожностью",
     "This device does not support Passkey": "Это устройство не поддерживает Passkey",
     "This device does not support Passkey verification.": "Это устройство не поддерживает проверку с помощью Passkey.",

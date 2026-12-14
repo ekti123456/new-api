@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, test } from 'node:test'
+import { after, test, type TestContext } from 'node:test'
 
 import { Window } from 'happy-dom'
 
@@ -48,6 +48,9 @@ await i18n
 after(() => domWindow.close())
 
 const defaultValues = {
+  GlobalWebRateLimitEnabled: false,
+  GlobalAPIRateLimitEnabled: false,
+  CriticalRateLimitEnabled: false,
   ModelRequestRateLimitEnabled: false,
   ModelRPMRateLimitEnabled: false,
   ModelRequestConcurrencyLimitEnabled: true,
@@ -61,138 +64,146 @@ const defaultValues = {
   ModelRPMRateLimitModels: '{}',
 }
 
-test('background concurrency defaults to five, validates input and saves without changing main concurrency', async () => {
+async function renderRateLimits(
+  testContext: TestContext,
+  initialValues: typeof defaultValues
+) {
   const container = document.createElement('div')
   const actions = document.createElement('div')
   document.body.append(container, actions)
   const root = createRoot(container)
   const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    defaultOptions: {
+      mutations: { retry: false, gcTime: Infinity },
+      queries: { retry: false },
+    },
   })
   const originalAdapter = api.defaults.adapter
   const updates: unknown[] = []
   api.defaults.adapter = async (config) => {
-    if (config.method === 'put' && config.url === '/api/option/') {
-      updates.push(JSON.parse(config.data as string))
-    }
+    assert.equal(config.method, 'put')
+    assert.equal(config.url, '/api/option/')
+    updates.push(JSON.parse(String(config.data)))
     return {
-      data: { success: true, data: [] },
+      config,
       status: 200,
       statusText: 'OK',
       headers: {},
-      config,
+      data: { success: true },
     }
   }
-  try {
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <I18nextProvider i18n={i18n}>
-            <SettingsPageProvider actionsContainer={actions}>
-              <RateLimitSection defaultValues={defaultValues} />
-            </SettingsPageProvider>
-          </I18nextProvider>
-        </QueryClientProvider>
-      )
-    })
-    const label = [...container.querySelectorAll('label')].find(
-      (item) => item.textContent === 'Per-user background concurrency'
-    )
-    assert.ok(label)
-    const input = container.querySelector<HTMLInputElement>(
-      `[id="${label.htmlFor}"]`
-    )
-    assert.ok(input)
-    assert.equal(input.value, '5')
-    const save = [...actions.querySelectorAll('button')].find(
-      (item) => item.textContent === 'Save rate limits'
-    )
-    assert.ok(save)
-    const setter = Object.getOwnPropertyDescriptor(
-      domWindow.HTMLInputElement.prototype,
-      'value'
-    )?.set
-    assert.ok(setter)
-    for (const value of ['', '0', '1.5', '100001']) {
-      await act(async () => {
-        setter.call(input, value)
-        input.dispatchEvent(
-          new domWindow.Event('input', { bubbles: true }) as unknown as Event
-        )
-      })
-      await act(async () => save.click())
-      assert.equal(input.getAttribute('aria-invalid'), 'true', value)
-      assert.deepEqual(updates, [])
-    }
-    await act(async () => {
-      setter.call(input, '7')
-      input.dispatchEvent(
-        new domWindow.Event('input', { bubbles: true }) as unknown as Event
-      )
-    })
-    await act(async () => save.click())
-    assert.equal(input.getAttribute('aria-invalid'), 'false')
-    assert.deepEqual(updates, [
-      { key: 'BackgroundUserConcurrencyLimit', value: 7 },
-    ])
-  } finally {
+  testContext.after(async () => {
     await act(async () => root.unmount())
     api.defaults.adapter = originalAdapter
     queryClient.clear()
     container.remove()
     actions.remove()
+  })
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <SettingsPageProvider actionsContainer={actions}>
+            <RateLimitSection defaultValues={initialValues} />
+          </SettingsPageProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+  )
+  return { container, actions, updates }
+}
+
+test('background concurrency defaults to five, validates input and saves without changing main concurrency', async (testContext) => {
+  const { container, actions, updates } = await renderRateLimits(
+    testContext,
+    defaultValues
+  )
+  const label = [...container.querySelectorAll('label')].find(
+    (item) => item.textContent === 'Per-user background concurrency'
+  )
+  assert.ok(label)
+  const input = container.querySelector<HTMLInputElement>(
+    `[id="${label.htmlFor}"]`
+  )
+  assert.ok(input)
+  assert.equal(input.value, '5')
+  const save = [...actions.querySelectorAll('button')].find(
+    (item) => item.textContent === 'Save rate limits'
+  )
+  assert.ok(save)
+  const setter = Object.getOwnPropertyDescriptor(
+    domWindow.HTMLInputElement.prototype,
+    'value'
+  )?.set
+  assert.ok(setter)
+  for (const value of ['', '0', '1.5', '100001']) {
+    await act(async () => {
+      setter.call(input, value)
+      input.dispatchEvent(
+        new domWindow.Event('input', { bubbles: true }) as unknown as Event
+      )
+    })
+    await act(async () => save.click())
+    assert.equal(input.getAttribute('aria-invalid'), 'true', value)
+    assert.deepEqual(updates, [])
   }
+  await act(async () => {
+    setter.call(input, '7')
+    input.dispatchEvent(
+      new domWindow.Event('input', { bubbles: true }) as unknown as Event
+    )
+  })
+  await act(async () => save.click())
+  assert.equal(input.getAttribute('aria-invalid'), 'false')
+  assert.deepEqual(updates, [
+    { key: 'BackgroundUserConcurrencyLimit', value: 7 },
+  ])
+})
+
+test('IP switches save independently without changing model or concurrency limits', async (testContext) => {
+  const { container, actions, updates } = await renderRateLimits(testContext, {
+    ...defaultValues,
+    GlobalAPIRateLimitEnabled: true,
+  })
+  const toggle = (label: string) => {
+    const control = container.querySelector<HTMLElement>(
+      `[role="switch"][aria-label="${label}"]`
+    )
+    assert.ok(control, label)
+    return control
+  }
+  const web = toggle('Web pages and static files')
+  const dashboard = toggle('Dashboard API')
+  const login = toggle('Login and sensitive operations')
+  assert.equal(web.getAttribute('aria-checked'), 'false')
+  assert.equal(dashboard.getAttribute('aria-checked'), 'true')
+  assert.equal(login.getAttribute('aria-checked'), 'false')
+  await act(async () => web.click())
+  await act(async () => dashboard.click())
+  assert.equal(login.getAttribute('aria-checked'), 'false')
+  await act(async () => login.click())
+  assert.deepEqual(updates, [])
+  const save = [...actions.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Save rate limits'
+  )
+  assert.ok(save)
+  await act(async () => save.click())
+  assert.deepEqual(updates, [
+    { key: 'GlobalWebRateLimitEnabled', value: true },
+    { key: 'GlobalAPIRateLimitEnabled', value: false },
+    { key: 'CriticalRateLimitEnabled', value: true },
+  ])
 })
 
 for (const initiallyEnabled of [true, false]) {
   test(`concurrency toggle starting ${initiallyEnabled ? 'on' : 'off'} controls main and background settings without clearing saved limits`, async (testContext) => {
-    const container = document.createElement('div')
-    const actions = document.createElement('div')
-    document.body.append(container, actions)
-    const root = createRoot(container)
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        mutations: { retry: false },
-        queries: { retry: false },
-      },
-    })
-    const originalAdapter = api.defaults.adapter
-    const updates: unknown[] = []
-    api.defaults.adapter = async (config) => {
-      assert.equal(config.method, 'put')
-      assert.equal(config.url, '/api/option/')
-      updates.push(JSON.parse(String(config.data)))
-      return {
-        config,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-        data: { success: true },
+    const { container, actions, updates } = await renderRateLimits(
+      testContext,
+      {
+        ...defaultValues,
+        ModelRequestConcurrencyLimitEnabled: initiallyEnabled,
+        BackgroundUserConcurrencyLimit: 7,
       }
-    }
-    testContext.after(async () => {
-      await act(async () => root.unmount())
-      api.defaults.adapter = originalAdapter
-      queryClient.clear()
-      container.remove()
-      actions.remove()
-    })
-    await act(async () =>
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <I18nextProvider i18n={i18n}>
-            <SettingsPageProvider actionsContainer={actions}>
-              <RateLimitSection
-                defaultValues={{
-                  ...defaultValues,
-                  ModelRequestConcurrencyLimitEnabled: initiallyEnabled,
-                  BackgroundUserConcurrencyLimit: 7,
-                }}
-              />
-            </SettingsPageProvider>
-          </I18nextProvider>
-        </QueryClientProvider>
-      )
     )
     const labels = [...container.querySelectorAll('label')]
     const inactiveNotice =

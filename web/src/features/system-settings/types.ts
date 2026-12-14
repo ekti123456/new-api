@@ -389,6 +389,9 @@ export type OperationsSettings = {
 
 export type SecuritySettings = {
   ResponsesWebSocketSettings: string
+  GlobalWebRateLimitEnabled: boolean
+  GlobalAPIRateLimitEnabled: boolean
+  CriticalRateLimitEnabled: boolean
   ModelRequestRateLimitEnabled: boolean
   ModelRPMRateLimitEnabled: boolean
   ModelRPMRateLimitModels: string

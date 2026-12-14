@@ -31,6 +31,9 @@ const SECURITY_SECTIONS = [
     build: (settings: SecuritySettings) => (
       <RateLimitSection
         defaultValues={{
+          GlobalWebRateLimitEnabled: settings.GlobalWebRateLimitEnabled,
+          GlobalAPIRateLimitEnabled: settings.GlobalAPIRateLimitEnabled,
+          CriticalRateLimitEnabled: settings.CriticalRateLimitEnabled,
           ModelRequestRateLimitEnabled: settings.ModelRequestRateLimitEnabled,
           ModelRPMRateLimitEnabled: settings.ModelRPMRateLimitEnabled,
           ModelRPMRateLimitModels: settings.ModelRPMRateLimitModels,

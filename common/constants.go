@@ -5,6 +5,7 @@ import (
 	//"os"
 	//"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -211,15 +212,15 @@ var (
 // All duration's unit is seconds
 // Shouldn't larger then RateLimitKeyExpirationDuration
 var (
-	GlobalApiRateLimitEnable   bool
+	GlobalApiRateLimitEnable   atomic.Bool
 	GlobalApiRateLimitNum      int
 	GlobalApiRateLimitDuration int64
 
-	GlobalWebRateLimitEnable   bool
+	GlobalWebRateLimitEnable   atomic.Bool
 	GlobalWebRateLimitNum      int
 	GlobalWebRateLimitDuration int64
 
-	CriticalRateLimitEnable   bool
+	CriticalRateLimitEnable   atomic.Bool
 	CriticalRateLimitNum            = 20
 	CriticalRateLimitDuration int64 = 20 * 60
 

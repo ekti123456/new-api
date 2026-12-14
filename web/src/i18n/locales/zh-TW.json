@@ -1,5 +1,15 @@
 {
   "translation": {
+    "IP rate limits": "IP 速率限制",
+    "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "共用同一出口 IP 的使用者共用已啟用的限額。超過限制時會傳回 HTTP 429。",
+    "Web pages and static files": "網頁與靜態資源",
+    "Limit page loads and requests for static files per IP.": "依 IP 限制頁面和靜態資源的存取頻率。",
+    "Dashboard API": "管理面板與 API",
+    "Limit dashboard and /api requests per IP, including sensitive operations.": "依 IP 限制管理面板和 /api 介面的請求頻率，包含下方的敏感操作。",
+    "Login and sensitive operations": "登入與敏感操作",
+    "Login, registration, session refresh, password reset, usage checks and payments share an additional IP limit. Turning it off removes this protection.": "登入、註冊、工作階段更新、重設密碼、用量查詢和付款等操作共用一項額外的 IP 限額。停用後將失去這層保護。",
+    "Enable model request rate limiting": "啟用模型請求速率限制",
+    "Model, user and token limits can still return HTTP 429 when IP rate limits are off.": "停用 IP 速率限制後，模型、使用者和權杖各自的限制仍可能傳回 HTTP 429。",
     "Extra model multiplier": "模型額外倍率",
     "Before model multiplier": "換算前單價",
     "Prices include the model multiplier": "單價已含模型額外倍率",
@@ -4864,7 +4874,6 @@
     "This channel type does not support fetching models": "此渠道類型不支援獲取模型",
     "This channel type requires additional configuration": "此渠道類型需要填寫額外設定",
     "This confirmation unlocks payment, redemption code, subscription plan, and invitation reward features. Please read the statements carefully.": "此確認會解鎖支付、兌換碼、訂閱套餐和邀請獎勵功能。請仔細閱讀相關聲明。",
-    "This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.": "此處僅控制模型請求速率限制。Web/API 路由限流由環境變數設定，仍可能返回 429。",
     "This data may be unreliable, use with caution": "此數據可能不可靠，請謹慎使用",
     "This device does not support Passkey": "此設備不支援 Passkey",
     "This device does not support Passkey verification.": "此設備不支援 Passkey 驗證。",

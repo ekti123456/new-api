@@ -38,8 +38,10 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 
 import {
+  SettingsControlGroup,
   SettingsForm,
   SettingsSwitchContent,
+  SettingsSwitchField,
   SettingsSwitchItem,
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
@@ -69,6 +71,9 @@ const isValidJSON = (value: string | undefined) => {
 
 const createRateLimitSchema = (t: (key: string) => string) =>
   z.object({
+    GlobalWebRateLimitEnabled: z.boolean(),
+    GlobalAPIRateLimitEnabled: z.boolean(),
+    CriticalRateLimitEnabled: z.boolean(),
     ModelRequestRateLimitEnabled: z.boolean(),
     ModelRPMRateLimitEnabled: z.boolean(),
     ModelRequestConcurrencyLimitEnabled: z.boolean(),
@@ -120,6 +125,28 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   const updateOption = useUpdateOption()
   const [useVisualEditor, setUseVisualEditor] = useState(true)
 
+  const ipLimits = [
+    {
+      name: 'GlobalWebRateLimitEnabled',
+      label: t('Web pages and static files'),
+      description: t('Limit page loads and requests for static files per IP.'),
+    },
+    {
+      name: 'GlobalAPIRateLimitEnabled',
+      label: t('Dashboard API'),
+      description: t(
+        'Limit dashboard and /api requests per IP, including sensitive operations.'
+      ),
+    },
+    {
+      name: 'CriticalRateLimitEnabled',
+      label: t('Login and sensitive operations'),
+      description: t(
+        'Login, registration, session refresh, password reset, usage checks and payments share an additional IP limit. Turning it off removes this protection.'
+      ),
+    },
+  ] as const
+
   const rateLimitSchema = createRateLimitSchema(t)
 
   const form = useForm<RateLimitFormValues>({
@@ -153,16 +180,43 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             isSaving={updateOption.isPending}
             saveLabel='Save rate limits'
           />
+          <SettingsControlGroup>
+            <h3 className='text-sm font-semibold'>{t('IP rate limits')}</h3>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.'
+              )}
+            </p>
+            <div className='divide-y'>
+              {ipLimits.map((limit) => (
+                <FormField
+                  key={limit.name}
+                  control={form.control}
+                  name={limit.name}
+                  render={({ field }) => (
+                    <SettingsSwitchField
+                      label={limit.label}
+                      description={limit.description}
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  )}
+                />
+              ))}
+            </div>
+          </SettingsControlGroup>
           <FormField
             control={form.control}
             name='ModelRequestRateLimitEnabled'
             render={({ field }) => (
               <SettingsSwitchItem>
                 <SettingsSwitchContent>
-                  <FormLabel>{t('Enable rate limiting')}</FormLabel>
+                  <FormLabel>
+                    {t('Enable model request rate limiting')}
+                  </FormLabel>
                   <FormDescription>
                     {t(
-                      'This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.'
+                      'Model, user and token limits can still return HTTP 429 when IP rate limits are off.'
                     )}
                   </FormDescription>
                 </SettingsSwitchContent>
@@ -363,7 +417,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                         step={1}
                         {...field}
                         onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 0)
+                          field.onChange(Number.parseInt(e.target.value) || 0)
                         }
                       />
                       <span className='text-muted-foreground text-sm'>
@@ -394,7 +448,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                         step={1}
                         {...field}
                         onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 0)
+                          field.onChange(Number.parseInt(e.target.value) || 0)
                         }
                       />
                       <span className='text-muted-foreground text-sm'>
@@ -425,7 +479,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                         step={1}
                         {...field}
                         onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 1)
+                          field.onChange(Number.parseInt(e.target.value) || 1)
                         }
                       />
                       <span className='text-muted-foreground text-sm'>

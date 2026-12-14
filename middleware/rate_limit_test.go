@@ -39,10 +39,12 @@ func useRateLimitMiniRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
 
 func TestCriticalRateLimitInspectionDoesNotConsumeOrResetWindow(t *testing.T) {
 	server, _ := useRateLimitMiniRedis(t)
-	previousEnabled, previousNum, previousDuration := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration
-	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 2, 60
+	previousEnabled := common.CriticalRateLimitEnable.Swap(true)
+	previousNum, previousDuration := common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+	common.CriticalRateLimitNum, common.CriticalRateLimitDuration = 2, 60
 	t.Cleanup(func() {
-		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = previousEnabled, previousNum, previousDuration
+		common.CriticalRateLimitEnable.Store(previousEnabled)
+		common.CriticalRateLimitNum, common.CriticalRateLimitDuration = previousNum, previousDuration
 	})
 	router := gin.New()
 	require.NoError(t, router.SetTrustedProxies(nil))
@@ -60,11 +62,79 @@ func TestCriticalRateLimitInspectionDoesNotConsumeOrResetWindow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, first, second)
 	assert.Equal(t, 429, performRateLimitRequest(router, "/login", ip+":1234").Code)
+	common.CriticalRateLimitEnable.Store(false)
+	disabled, err := GetCriticalRateLimitStatus(context.Background(), ip)
+	require.NoError(t, err)
+	assert.False(t, disabled.Enabled)
+	assert.False(t, disabled.Blocked)
+	assert.Equal(t, 204, performRateLimitRequest(router, "/login", ip+":1234").Code)
+	common.CriticalRateLimitEnable.Store(true)
 	server.FastForward(43 * time.Second)
 	last, err := GetCriticalRateLimitStatus(context.Background(), ip)
 	require.NoError(t, err)
 	assert.False(t, last.Blocked)
 	assert.Zero(t, last.Count)
+}
+
+func TestIPRateLimitSwitchesApplyToRegisteredRoutes(t *testing.T) {
+	limits := []struct {
+		path    string
+		enabled *atomic.Bool
+		count   *int
+		seconds *int64
+		handler func() func(*gin.Context)
+	}{
+		{"/", &common.GlobalWebRateLimitEnable, &common.GlobalWebRateLimitNum, &common.GlobalWebRateLimitDuration, GlobalWebRateLimit},
+		{"/api/status", &common.GlobalApiRateLimitEnable, &common.GlobalApiRateLimitNum, &common.GlobalApiRateLimitDuration, GlobalAPIRateLimit},
+		{"/api/user/login", &common.CriticalRateLimitEnable, &common.CriticalRateLimitNum, &common.CriticalRateLimitDuration, CriticalRateLimit},
+	}
+	for _, limit := range limits {
+		oldEnabled := limit.enabled.Swap(false)
+		oldCount, oldSeconds := *limit.count, *limit.seconds
+		*limit.count, *limit.seconds = 1, 60
+		t.Cleanup(func() {
+			limit.enabled.Store(oldEnabled)
+			*limit.count, *limit.seconds = oldCount, oldSeconds
+		})
+	}
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			oldRedis := common.RedisEnabled
+			t.Cleanup(func() { common.RedisEnabled = oldRedis })
+			common.RedisEnabled = false
+			if backend == "redis" {
+				useRateLimitMiniRedis(t)
+			} else {
+				original := inMemoryRateLimiter
+				t.Cleanup(func() { inMemoryRateLimiter = original })
+				inMemoryRateLimiter = new(common.InMemoryRateLimiter)
+				inMemoryRateLimiter.Init(0)
+			}
+			router := gin.New()
+			require.NoError(t, router.SetTrustedProxies(nil))
+			for _, limit := range limits {
+				router.GET(limit.path, limit.handler(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			}
+			const ip = "203.0.113.156:1234"
+			for _, limit := range limits {
+				for range 2 {
+					assert.Equal(t, 204, performRateLimitRequest(router, limit.path, ip).Code, limit.path)
+				}
+				limit.enabled.Store(true)
+				assert.Equal(t, 204, performRateLimitRequest(router, limit.path, ip).Code, limit.path)
+				blocked := performRateLimitRequest(router, limit.path, ip)
+				assert.Equal(t, 429, blocked.Code, limit.path)
+				assert.NotEmpty(t, blocked.Header().Get("Retry-After"))
+				for _, other := range limits {
+					if other.path != limit.path {
+						assert.Equal(t, 204, performRateLimitRequest(router, other.path, ip).Code, other.path)
+					}
+				}
+				limit.enabled.Store(false)
+				assert.Equal(t, 204, performRateLimitRequest(router, limit.path, ip).Code, limit.path)
+			}
+		})
+	}
 }
 
 func performRateLimitRequest(router http.Handler, path string, remoteAddr string) *httptest.ResponseRecorder {

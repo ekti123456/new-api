@@ -1,5 +1,15 @@
 {
   "translation": {
+    "IP rate limits": "IP ごとのレート制限",
+    "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "同じ IP を使用するクライアントには、有効な制限が共通で適用されます。上限を超えると HTTP 429 が返されます。",
+    "Web pages and static files": "ウェブページと静的ファイル",
+    "Limit page loads and requests for static files per IP.": "ページと静的ファイルへのアクセス頻度を IP ごとに制限します。",
+    "Dashboard API": "ダッシュボード API",
+    "Limit dashboard and /api requests per IP, including sensitive operations.": "機密性の高い操作を含め、ダッシュボードと /api へのリクエスト頻度を IP ごとに制限します。",
+    "Login and sensitive operations": "ログインと機密性の高い操作",
+    "Login, registration, session refresh, password reset, usage checks and payments share an additional IP limit. Turning it off removes this protection.": "ログイン、登録、セッション更新、パスワードのリセット、使用量の確認、支払いには、追加の IP 制限が共通で適用されます。無効にするとこの保護が解除されます。",
+    "Enable model request rate limiting": "モデルへのリクエストのレート制限を有効にする",
+    "Model, user and token limits can still return HTTP 429 when IP rate limits are off.": "IP ごとの制限が無効でも、モデル、ユーザー、トークンごとの制限により HTTP 429 が返されることがあります。",
     "Extra model multiplier": "モデル追加倍率",
     "Before model multiplier": "倍率適用前の単価",
     "Prices include the model multiplier": "表示価格にモデル追加倍率を適用済み",
@@ -4813,7 +4823,6 @@
     "This channel type does not support fetching models": "このチャネルタイプはモデルの取得をサポートしていません",
     "This channel type requires additional configuration": "このチャネルタイプには追加設定が必要です",
     "This confirmation unlocks payment, redemption code, subscription plan, and invitation reward features. Please read the statements carefully.": "この確認により、支払い、引換コード、サブスクリプションプラン、招待報酬の機能が解除されます。各項目をよく読んでください。",
-    "This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.": "これはモデルリクエストのレート制限を制御します。Web/API ルートのスロットリングは環境変数で設定され、引き続き 429 を返す場合があります。",
     "This data may be unreliable, use with caution": "このデータは信頼できない可能性があります。注意して使用してください",
     "This device does not support Passkey": "このデバイスはPasskeyをサポートしていません",
     "This device does not support Passkey verification.": "このデバイスはPasskey認証をサポートしていません。",

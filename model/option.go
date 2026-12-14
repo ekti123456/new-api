@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,6 +22,12 @@ import (
 type Option struct {
 	Key   string `json:"key" gorm:"primaryKey"`
 	Value string `json:"value"`
+}
+
+var ipRateLimitSwitches = map[string]*atomic.Bool{
+	"GlobalAPIRateLimitEnabled": &common.GlobalApiRateLimitEnable,
+	"GlobalWebRateLimitEnabled": &common.GlobalWebRateLimitEnable,
+	"CriticalRateLimitEnabled":  &common.CriticalRateLimitEnable,
 }
 
 func AllOption() ([]*Option, error) {
@@ -188,6 +195,9 @@ func InitOptionMap() {
 	common.OptionMap["CheckSensitiveEnabled"] = strconv.FormatBool(setting.CheckSensitiveEnabled)
 	common.OptionMap["DemoSiteEnabled"] = strconv.FormatBool(operation_setting.DemoSiteEnabled)
 	common.OptionMap["SelfUseModeEnabled"] = strconv.FormatBool(operation_setting.SelfUseModeEnabled)
+	for key, enabled := range ipRateLimitSwitches {
+		common.OptionMap[key] = strconv.FormatBool(enabled.Load())
+	}
 	common.OptionMap["ModelRequestRateLimitEnabled"] = strconv.FormatBool(setting.ModelRequestRateLimitEnabled)
 	common.OptionMap["ModelRPMRateLimitEnabled"] = strconv.FormatBool(setting.ModelRPMRateLimitEnabled)
 	common.OptionMap["ModelRequestConcurrencyLimitEnabled"] = strconv.FormatBool(setting.ModelRequestConcurrencyLimitEnabled)
@@ -239,6 +249,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if ipRateLimitSwitches[key] != nil && value != "true" && value != "false" {
+		return fmt.Errorf("%s must be a boolean", key)
+	}
 	if key == wsmanager.ResponsesOption {
 		_, err := wsmanager.ParseResponsesSettings(value)
 		return err
@@ -290,7 +303,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == wsmanager.ResponsesOption {
+	if key == wsmanager.ResponsesOption || ipRateLimitSwitches[key] != nil {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if err := validateOptionValue(key, value); err != nil {
@@ -361,7 +374,7 @@ func updateOptionMap(key string, value string) (err error) {
 		common.OptionMapRWMutex.Unlock()
 		return nil
 	}
-	if key == "BackgroundUserConcurrencyLimit" {
+	if key == "BackgroundUserConcurrencyLimit" || ipRateLimitSwitches[key] != nil {
 		if err := validateOptionValue(key, value); err != nil {
 			return err
 		}
@@ -385,6 +398,11 @@ func updateOptionMap(key string, value string) (err error) {
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
 	common.OptionMap[key] = value
+
+	if enabled := ipRateLimitSwitches[key]; enabled != nil {
+		enabled.Store(value == "true")
+		return nil
+	}
 
 	// 检查是否是模型配置 - 使用更规范的方式处理
 	if handleConfigUpdate(key, value) {

@@ -1,5 +1,15 @@
 {
   "translation": {
+    "IP rate limits": "Limites par adresse IP",
+    "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "Les clients qui partagent une adresse IP partagent chaque limite activée. Tout dépassement renvoie HTTP 429.",
+    "Web pages and static files": "Pages web et fichiers statiques",
+    "Limit page loads and requests for static files per IP.": "Limiter par IP le chargement des pages et des fichiers statiques.",
+    "Dashboard API": "API du tableau de bord",
+    "Limit dashboard and /api requests per IP, including sensitive operations.": "Limiter par IP les requêtes du tableau de bord et de /api, opérations sensibles comprises.",
+    "Login and sensitive operations": "Connexion et opérations sensibles",
+    "Login, registration, session refresh, password reset, usage checks and payments share an additional IP limit. Turning it off removes this protection.": "La connexion, l’inscription, le renouvellement de session, la réinitialisation du mot de passe, le suivi de la consommation et les paiements partagent une limite IP supplémentaire. La désactiver supprime cette protection.",
+    "Enable model request rate limiting": "Limiter la fréquence des requêtes aux modèles",
+    "Model, user and token limits can still return HTTP 429 when IP rate limits are off.": "Les limites par modèle, utilisateur ou jeton peuvent toujours entraîner une réponse HTTP 429 quand les limites par IP sont désactivées.",
     "Extra model multiplier": "Coefficient supplémentaire du modèle",
     "Before model multiplier": "Prix avant application du coefficient",
     "Prices include the model multiplier": "Les prix incluent le coefficient du modèle",
@@ -4813,7 +4823,6 @@
     "This channel type does not support fetching models": "Ce type de canal ne prend pas en charge la récupération de modèles",
     "This channel type requires additional configuration": "Ce type de canal nécessite une configuration supplémentaire",
     "This confirmation unlocks payment, redemption code, subscription plan, and invitation reward features. Please read the statements carefully.": "Cette confirmation déverrouille les fonctionnalités de paiement, de codes de兑换, de forfaits d’abonnement et de récompenses d’invitation. Veuillez lire attentivement les déclarations.",
-    "This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.": "Ce réglage contrôle la limitation des requêtes de modèles. La limitation des routes Web/API se configure via les variables d'environnement et peut encore renvoyer 429.",
     "This data may be unreliable, use with caution": "Ces données peuvent être peu fiables, utilisez-les avec prudence",
     "This device does not support Passkey": "Cet appareil ne prend pas en charge Passkey",
     "This device does not support Passkey verification.": "Cet appareil ne prend pas en charge la vérification par clé d'accès.",
