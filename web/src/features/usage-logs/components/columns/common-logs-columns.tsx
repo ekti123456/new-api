@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
-import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
+import { ChevronRight, GitBranch, Sparkles, KeyRound } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -291,23 +291,48 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
     {
       accessorKey: 'created_at',
       header: t('Time'),
-      cell: ({ row }) => {
+      cell: ({ row, table }) => {
         const log = row.original
-        const timestamp = row.getValue('created_at') as number
+        const formatted = formatTimestampToDate(
+          row.getValue<number>('created_at')
+        )
+        const [date, clock] = formatted.split(' ')
         const config = getLogTypeConfig(log.type)
-
+        const showHint = !table.getColumn('content')?.getIsVisible()
+        const badge = (
+          <StatusBadge
+            label={t(config.label)}
+            variant={config.color as StatusBadgeProps['variant']}
+            size='sm'
+            copyable={false}
+            className='-ml-1.5 !text-xs [&_span]:!text-xs'
+          />
+        )
         return (
-          <div className='flex min-w-0 flex-col gap-0.5'>
-            <span className='truncate font-mono text-xs tabular-nums'>
-              {formatTimestampToDate(timestamp)}
-            </span>
-            <StatusBadge
-              label={t(config.label)}
-              variant={config.color as StatusBadgeProps['variant']}
-              size='sm'
-              copyable={false}
-              className='-ml-1.5 !text-xs [&_span]:!text-xs'
-            />
+          <div className='flex min-w-0 items-center gap-1'>
+            <div className='flex min-w-0 flex-col gap-0.5'>
+              <div
+                title={formatted}
+                className='flex min-w-0 flex-col gap-0.5 min-[641px]:max-xl:flex-row min-[641px]:max-xl:flex-wrap min-[641px]:max-xl:items-center min-[641px]:max-xl:gap-x-2'
+              >
+                <span className='truncate font-mono text-xs tabular-nums min-[641px]:max-xl:hidden'>
+                  {formatted}
+                </span>
+                <span className='text-muted-foreground hidden font-mono tabular-nums min-[641px]:max-xl:block'>
+                  {date.slice(-5)}
+                </span>
+                {badge}
+              </div>
+              <span className='hidden font-mono tabular-nums min-[641px]:max-xl:block'>
+                {clock}
+              </span>
+            </div>
+            {showHint && (
+              <ChevronRight
+                aria-hidden
+                className='text-muted-foreground/70 size-3.5 shrink-0'
+              />
+            )}
           </div>
         )
       },
@@ -602,6 +627,8 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
   if (isAdmin) {
     columns.push({
       id: 'request_type',
+      accessorFn: (log) =>
+        parseLogOther(log.other)?.admin_info?.request_classification?.type,
       header: t('Request type'),
       cell: ({ row }) => {
         if (!isTimingLogType(row.original.type)) return null
@@ -692,8 +719,12 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         return (
           <div className='flex flex-col gap-0.5'>
             <span className='font-mono text-xs font-medium tabular-nums'>
-              {promptTokens.toLocaleString()} /{' '}
-              {completionTokens.toLocaleString()}
+              <span className='whitespace-nowrap'>
+                {promptTokens.toLocaleString()} /
+              </span>{' '}
+              <span className='whitespace-nowrap'>
+                {completionTokens.toLocaleString()}
+              </span>
             </span>
             {(cacheReadTokens > 0 || cacheWriteTokens > 0) && (
               <div className='flex items-center gap-1 text-[11px]'>

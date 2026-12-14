@@ -411,6 +411,7 @@ export function CommonLogsFilterBar<TData>(
 
   return (
     <LogsFilterToolbar
+      className='min-[980px]:max-xl:[&_[data-log-primary]]:grid-cols-[repeat(5,minmax(0,1fr))] min-[641px]:max-xl:[&_button]:min-h-9'
       table={props.table}
       stats={statsBar}
       actionStart={sensitiveToggle}

@@ -47,6 +47,7 @@ import {
   isTimingLogType,
 } from '../lib/utils'
 import type { LogCategory } from '../types'
+import { logRowInteraction } from './log-row-interaction'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -58,6 +59,7 @@ const logTypeRowTint: Record<number, string> = {
 }
 
 interface UsageLogsMobileListProps<TData> {
+  onOpenDetails?: (log: UsageLog) => void
   table: Table<TData>
   isLoading?: boolean
   emptyTitle?: string
@@ -352,15 +354,20 @@ function CommonLogsCard<TData>({
           cell={cells.get('token_name')}
           valueClassName='[&_.flex-col]:max-w-none [&_.flex-col>*:not(:first-child)]:text-[11px] [&_.flex-col>*:not(:first-child)]:leading-none'
         />
-        {rowData ? (
+        <SummaryField
+          cell={cells.get('request_type')}
+          label={t('Request type')}
+        />
+        {rowData && cells.has('use_time') && cells.has('is_stream') ? (
           <MobileStreamTimingField log={rowData} />
         ) : (
-          <SummaryField cell={cells.get('use_time')} />
+          <>
+            <SummaryField cell={cells.get('use_time')} />
+            <SummaryField cell={cells.get('is_stream')} />
+          </>
         )}
-        {rowData ? (
+        {rowData && cells.has('prompt_tokens') && (
           <MobileTokensField log={rowData} />
-        ) : (
-          <SummaryField cell={cells.get('prompt_tokens')} />
         )}
         <SummaryField
           label={t('Details')}
@@ -456,6 +463,7 @@ export function UsageLogsMobileList<TData>({
   emptyTitle,
   emptyDescription,
   logCategory,
+  onOpenDetails,
 }: UsageLogsMobileListProps<TData>) {
   const { t } = useTranslation()
 
@@ -501,7 +509,15 @@ export function UsageLogsMobileList<TData>({
         return (
           <div
             key={row.id}
+            {...logRowInteraction(
+              onOpenDetails
+                ? () => onOpenDetails(row.original as UsageLog)
+                : undefined,
+              t('Click to view full details')
+            )}
             className={cn(
+              onOpenDetails &&
+                'cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
               'border-border/40 border-b border-l-2 border-l-transparent p-3 transition-colors last:border-b-0',
               tintClass
             )}

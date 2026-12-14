@@ -139,11 +139,12 @@ function ModelBadgeContent(props: ModelBadgeProps) {
       autoColor={provider ? undefined : props.modelName}
       className={cn(
         'border-border/60 bg-muted/30 h-6 max-w-none gap-1.5 rounded-md border px-2 [font-family:var(--font-body)]',
+        'min-[641px]:max-xl:h-auto min-[641px]:max-xl:min-h-6 min-[641px]:max-xl:max-w-full min-[641px]:max-xl:px-1 min-[641px]:max-xl:py-0.5',
         provider && 'text-foreground',
         props.className
       )}
     >
-      <span className='flex max-w-none items-center gap-1.5'>
+      <span className='flex max-w-full min-w-0 items-center gap-1.5'>
         {provider && (
           <span
             className='flex h-[18px] w-[18px] shrink-0 items-center justify-center'
@@ -153,7 +154,9 @@ function ModelBadgeContent(props: ModelBadgeProps) {
             {getLobeIcon(provider.icon, 18)}
           </span>
         )}
-        <span className='whitespace-nowrap'>{props.modelName}</span>
+        <span className='whitespace-nowrap min-[641px]:max-xl:line-clamp-2 min-[641px]:max-xl:wrap-anywhere min-[641px]:max-xl:whitespace-normal'>
+          {props.modelName}
+        </span>
       </span>
     </StatusBadge>
   )
@@ -170,7 +173,10 @@ function ModelBadgeMapping(props: ModelBadgeProps) {
     <Popover>
       <PopoverTrigger
         render={
-          <button type='button' className='inline-flex items-center gap-1' />
+          <button
+            type='button'
+            className='inline-flex max-w-full items-center gap-1 text-left'
+          />
         }
       >
         <ModelBadgeContent {...props} />

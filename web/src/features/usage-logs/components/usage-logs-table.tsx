@@ -18,7 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { type ColumnDef } from '@tanstack/react-table'
+import type { ColumnDef } from '@tanstack/react-table'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -36,11 +37,14 @@ import {
   LOG_TYPE_ALL_VALUE,
   LOG_TYPE_ENUM,
 } from '../constants'
+import type { UsageLog } from '../data/schema'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
+import { DetailsDialog } from './dialogs/details-dialog'
+import { logRowInteraction } from './log-row-interaction'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
 import { useLogsViewScope } from './usage-logs-provider'
@@ -64,8 +68,47 @@ function getColumnVisibilityStorageKey(
 }
 
 function deserializeLogTypeFilter(value: unknown): unknown[] {
-  const values = Array.isArray(value) ? value : value ? [value] : []
+  if (!value) return []
+  const values = Array.isArray(value) ? value : [value]
   return values.filter((item) => String(item) !== LOG_TYPE_ALL_VALUE)
+}
+
+// These widths also set the table's minimum width. Extra user-selected
+// columns can scroll, while a long value in one row cannot push others offscreen.
+const tabletColumns: Record<string, number> = {
+  created_at: 111,
+  channel: 88,
+  user: 101,
+  token_name: 130,
+  request_type: 104,
+  model_name: 146,
+  is_stream: 86,
+  prompt_tokens: 127,
+  quota: 95,
+  use_time: 106,
+  content: 108,
+}
+const portraitColumns: Record<string, number> = {
+  ...tabletColumns,
+  created_at: 107,
+  user: 82,
+  token_name: 82,
+  model_name: 120,
+  prompt_tokens: 109,
+  quota: 91,
+  use_time: 98,
+}
+const tabletCells: Record<string, string> = {
+  created_at: 'whitespace-normal',
+  channel: '[&>div]:max-w-full [&>div>div]:max-w-full [&>div>div]:flex-wrap',
+  user: '[&_button]:max-w-full',
+  request_type: 'whitespace-normal wrap-anywhere [&>div]:max-w-full',
+  token_name: '[&>div]:max-w-full',
+  model_name: '[&>div]:max-w-full',
+  prompt_tokens: 'whitespace-normal [&>div>div]:flex-wrap [&>div>div]:gap-y-0',
+  quota:
+    '[&_.inline-flex]:max-w-full [&_.inline-flex]:flex-wrap [&_span.inline-flex]:h-auto [&_span.inline-flex]:min-h-6 [&_span.inline-flex]:px-1.5',
+  content: '[&_button]:max-w-full',
 }
 
 interface UsageLogsTableProps {
@@ -76,6 +119,14 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const { t } = useTranslation()
   const { isAdminView: isAdmin } = useLogsViewScope()
   const isMobile = useMediaQuery('(max-width: 640px)')
+  const isCommon = logCategory === 'common'
+  const isTablet =
+    useMediaQuery('(min-width: 641px) and (max-width: 1279px)') && isCommon
+  const narrow = useMediaQuery('(max-width: 1023px)') && isTablet
+  // The navigation takes a full column starting at 768px.
+  const withNarrowSidebar =
+    useMediaQuery('(min-width: 768px) and (max-width: 856px)') && isTablet
+  const [selected, setSelected] = useState<UsageLog | null>(null)
   const searchParams = route.useSearch()
 
   const {
@@ -145,7 +196,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       return result.data || DEFAULT_LOGS_DATA
     },
     placeholderData: (previousData, previousQuery) => {
-      if (previousQuery?.queryKey[1] === logCategory) {
+      if (
+        previousQuery?.queryKey[1] === logCategory &&
+        previousQuery.queryKey[2] === isAdmin
+      ) {
         return previousData
       }
       return undefined
@@ -153,17 +207,37 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   })
 
   const logs = data?.items || []
-  const columns = useColumnsByCategory(logCategory, isAdmin)
+  const definitions = useColumnsByCategory(logCategory, isAdmin)
+  const widths = narrow ? portraitColumns : tabletColumns
+  const columns = isTablet
+    ? definitions.map((column) => {
+        const key =
+          column.id ??
+          ('accessorKey' in column ? String(column.accessorKey) : '')
+        return { ...column, size: widths[key] ?? column.size }
+      })
+    : definitions
+  const visibilityKey = getColumnVisibilityStorageKey(logCategory, isAdmin)
+  let columnVisibilityStorageKey = visibilityKey
+  if (isTablet) columnVisibilityStorageKey = `${visibilityKey}:tablet`
+  if (narrow) columnVisibilityStorageKey = `${visibilityKey}:portrait`
+  if (withNarrowSidebar) columnVisibilityStorageKey = `${visibilityKey}:compact`
+  const initialColumnVisibility = {
+    token_name: !isAdmin,
+    request_type: false,
+    is_stream: false,
+    content: false,
+    channel: !narrow,
+    use_time: !withNarrowSidebar,
+  }
   const isLoadingData = isLoading || (isFetching && !data)
 
   const { table } = useDataTable({
     data: logs as Record<string, unknown>[],
     columns: columns as ColumnDef<Record<string, unknown>>[],
     columnFilters,
-    columnVisibilityStorageKey: getColumnVisibilityStorageKey(
-      logCategory,
-      isAdmin
-    ),
+    columnVisibilityStorageKey,
+    initialColumnVisibility: isTablet ? initialColumnVisibility : undefined,
     pagination,
     enableRowSelection: false,
     onPaginationChange,
@@ -174,61 +248,89 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     ensurePageInRange,
   })
 
-  const isCommon = logCategory === 'common'
-
+  const openByRow = isCommon && !table.getColumn('content')?.getIsVisible()
   return (
-    <DataTablePage
-      table={table}
-      columns={columns as ColumnDef<Record<string, unknown>>[]}
-      isLoading={isLoadingData}
-      isFetching={isFetching}
-      emptyTitle={t('No Logs Found')}
-      emptyDescription={t(
-        'No usage logs available. Logs will appear here once API calls are made.'
-      )}
-      skeletonKeyPrefix='usage-log-skeleton'
-      applyHeaderSize
-      tableClassName={cn(
-        '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
-      )}
-      mobile={
-        <UsageLogsMobileList
-          table={table}
-          isLoading={isLoadingData}
-          logCategory={logCategory}
-        />
-      }
-      toolbar={
-        isCommon ? (
-          <CommonLogsFilterBar table={table} />
-        ) : (
-          <TaskLogsFilterBar table={table} logCategory={logCategory} />
-        )
-      }
-      renderRow={(row) => {
-        const logType = (row.original as Record<string, unknown>).type as
-          | number
-          | undefined
-        let tintClass =
-          isCommon && logType != null ? (logTypeRowTint[logType] ?? '') : ''
-        if (isCommon && isAdmin) {
-          const other = parseLogOther(
-            ((row.original as Record<string, unknown>).other as string) ?? ''
-          )
-          if (other?.admin_info?.quota_saturation) {
-            tintClass = quotaSaturationRowTint
-          }
-        }
-
-        return (
-          <DataTableRow
-            key={row.id}
-            row={row}
-            className={cn('transition-colors', tintClass)}
-            getColumnClassName={() => (isCommon ? 'py-2' : 'py-3.5')}
+    <>
+      <DataTablePage
+        table={table}
+        columns={columns as ColumnDef<Record<string, unknown>>[]}
+        isLoading={isLoadingData}
+        isFetching={isFetching}
+        emptyTitle={t('No Logs Found')}
+        emptyDescription={t(
+          'No usage logs available. Logs will appear here once API calls are made.'
+        )}
+        skeletonKeyPrefix='usage-log-skeleton'
+        applyHeaderSize
+        tableClassName={cn(
+          isTablet &&
+            '[&_[data-slot=table]]:table-fixed! [&_[data-slot=table]_td]:px-1.5 [&_[data-slot=table]_th]:px-1.5',
+          narrow && '[&_td[data-column-id=user]_[data-slot=avatar]]:hidden',
+          '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
+        )}
+        mobile={
+          <UsageLogsMobileList
+            onOpenDetails={openByRow ? setSelected : undefined}
+            table={table}
+            isLoading={isLoadingData}
+            logCategory={logCategory}
           />
-        )
-      }}
-    />
+        }
+        toolbar={
+          isCommon ? (
+            <CommonLogsFilterBar table={table} />
+          ) : (
+            <TaskLogsFilterBar table={table} logCategory={logCategory} />
+          )
+        }
+        renderRow={(row) => {
+          const logType = (row.original as Record<string, unknown>).type as
+            | number
+            | undefined
+          let tintClass =
+            isCommon && logType != null ? (logTypeRowTint[logType] ?? '') : ''
+          if (isCommon && isAdmin) {
+            const other = parseLogOther(
+              ((row.original as Record<string, unknown>).other as string) ?? ''
+            )
+            if (other?.admin_info?.quota_saturation) {
+              tintClass = quotaSaturationRowTint
+            }
+          }
+
+          return (
+            <DataTableRow
+              key={row.id}
+              row={row}
+              {...logRowInteraction(
+                openByRow
+                  ? () => setSelected(row.original as unknown as UsageLog)
+                  : undefined,
+                t('Click to view full details')
+              )}
+              className={cn(
+                'transition-colors',
+                tintClass,
+                openByRow &&
+                  'cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring'
+              )}
+              getColumnClassName={(id) =>
+                cn(isCommon ? 'py-2' : 'py-3.5', isTablet && tabletCells[id])
+              }
+            />
+          )
+        }}
+      />
+      {selected && isCommon && logs.some((log) => log === selected) && (
+        <DetailsDialog
+          log={selected}
+          isAdmin={isAdmin}
+          open
+          onOpenChange={(open) => {
+            if (!open) setSelected(null)
+          }}
+        />
+      )}
+    </>
   )
 }
