@@ -4,17 +4,20 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -73,9 +76,16 @@ type newAPIPolicyStreamCarrier struct {
 }
 
 type newAPIPolicyStreamError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 	Details struct {
 		Policy newAPIPolicyWebSocketDetails `json:"codex2api_policy"`
 	} `json:"details"`
+}
+
+type verifiedPolicyStreamBlock struct {
+	frame   [sha256.Size]byte
+	failure *types.NewAPIError
 }
 
 type newAPIPolicyStreamBody struct {
@@ -87,6 +97,7 @@ type newAPIPolicyStreamBody struct {
 	discardLine    bool
 	finished       bool
 	seen           map[string]struct{}
+	block          atomic.Pointer[verifiedPolicyStreamBlock]
 }
 
 func (b *newAPIPolicyStreamBody) Read(p []byte) (int, error) {
@@ -147,10 +158,11 @@ func (b *newAPIPolicyStreamBody) processLine(line []byte) {
 		logger.LogWarn(b.c, "ignored malformed Codex2API stream policy decision")
 		return
 	}
-	details := carrier.Error.Details.Policy
-	if details.DecisionID == "" {
-		details = carrier.Response.Error.Details.Policy
+	problem := carrier.Error
+	if problem.Details.Policy.DecisionID == "" {
+		problem = carrier.Response.Error
 	}
+	details := problem.Details.Policy
 	if details.DecisionID == "" {
 		return
 	}
@@ -165,6 +177,41 @@ func (b *newAPIPolicyStreamBody) processLine(line []byte) {
 	b.seen[details.DecisionID] = struct{}{}
 	service.MarkCodex2APIPolicyViolation(b.resp)
 	applyVerifiedNewAPIPolicyDecision(b.c, decision, b.requestContext)
+	if decision.Action == "block" && decision.ReasonCode == model.CodexPolicyReasonUpstreamCyberPolicy {
+		// No successful generation was reported. Keep the signed envelope
+		// private and let the relay's error path handle the pre-charge.
+		code := problem.Code
+		if code != "cyber_policy" && code != "bio_policy" {
+			code = "request_policy_violation"
+		}
+		message := problem.Message
+		if message == "" || len(message) > 2048 {
+			message = "Request blocked by policy"
+		}
+		b.block.CompareAndSwap(nil, &verifiedPolicyStreamBlock{
+			frame: sha256.Sum256(data),
+			failure: types.WithOpenAIError(types.OpenAIError{Type: "invalid_request_error", Code: code, Message: message},
+				http.StatusBadRequest, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog()),
+		})
+	}
+}
+
+// VerifiedCodexStreamBlock matches the exact signed frame. The reader may be
+// ahead of the downstream writer. An empty frame checks the final outcome
+// after the scanner has stopped, including when the client disconnected.
+func VerifiedCodexStreamBlock(resp *http.Response, frame string) *types.NewAPIError {
+	if resp == nil {
+		return nil
+	}
+	stream, ok := resp.Body.(*newAPIPolicyStreamBody)
+	if !ok {
+		return nil
+	}
+	block := stream.block.Load()
+	if block == nil || frame != "" && sha256.Sum256(common.StringToByteSlice(frame)) != block.frame {
+		return nil
+	}
+	return block.failure
 }
 
 func processNewAPIPolicyResponse(c *gin.Context, resp *http.Response) bool {
@@ -206,6 +253,23 @@ func processNewAPIPolicyResponseWithContext(c *gin.Context, resp *http.Response,
 	// be retried through another channel even if local audit storage is down.
 	service.MarkCodex2APIPolicyViolation(resp)
 	applyResult := applyVerifiedNewAPIPolicyDecision(c, decision, requestContext)
+	// Older buffered gateways sometimes committed a signed refusal in
+	// headers, then closed an empty 200 SSE body. Surface the refusal before
+	// selecting a stream decoder or estimating usage from the request.
+	if resp.StatusCode == http.StatusOK && decision.Action == "block" && decision.ReasonCode == model.CodexPolicyReasonUpstreamCyberPolicy &&
+		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		const refusal = `{"error":{"type":"invalid_request_error","code":"request_policy_violation","message":"Request blocked by policy"}}`
+		resp.Body = io.NopCloser(strings.NewReader(refusal))
+		resp.StatusCode, resp.Status = http.StatusBadRequest, "400 Bad Request"
+		resp.Header.Set("Content-Type", "application/json; charset=utf-8")
+		resp.Header.Del("Content-Encoding")
+		resp.TransferEncoding = nil
+		resp.ContentLength = int64(len(refusal))
+		resp.Header.Set("Content-Length", strconv.Itoa(len(refusal)))
+	}
 	return applyResult.Verified
 }
 

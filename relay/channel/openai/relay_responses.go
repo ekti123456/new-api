@@ -119,7 +119,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	imageCommitted := false
 
 	final := streamFinalUsage{info: info}
-	helper.StreamScannerWithUsage(c, resp, info, func(data string, sr *helper.StreamResult) {
+	if failure := scanOpenAIStream(c, resp, info, func(data string, sr *helper.StreamResult) {
 
 		// 检查当前数据是否包含 completed 状态和 usage 信息
 		var streamResponse dto.ResponsesStreamResponse
@@ -212,7 +212,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if terminal {
 			sr.Done()
 		}
-	}, final.readResponses)
+	}, final.readResponses); failure != nil {
+		return nil, failure
+	}
 
 	if disconnected, ok := final.disconnectedUsage(); ok {
 		return disconnected, nil

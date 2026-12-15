@@ -1,12 +1,32 @@
 package openai
 
 import (
+	"net/http"
+
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
+
+// An HTTP 200 can end in a signed policy refusal after visible output.
+// Stop before forwarding private decision details or synthesizing usage,
+// a successful completion or [DONE]. The controller writes the public error.
+func scanOpenAIStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, handle func(string, *helper.StreamResult), readUsage func(string) bool) *types.NewAPIError {
+	helper.StreamScannerWithUsage(c, resp, info, func(data string, sr *helper.StreamResult) {
+		if failure := channel.VerifiedCodexStreamBlock(resp, data); failure != nil {
+			sr.Stop(failure)
+			return
+		}
+		handle(data, sr)
+	}, readUsage)
+	return channel.VerifiedCodexStreamBlock(resp, "")
+}
 
 // Track final usage on the same upstream response, including a terminal frame
 // that raced a failed downstream write. Only the scanner's data worker mutates

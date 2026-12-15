@@ -125,7 +125,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	isAudioModel := strings.Contains(strings.ToLower(model), "audio")
 
 	final := streamFinalUsage{info: info}
-	helper.StreamScannerWithUsage(c, resp, info, func(data string, sr *helper.StreamResult) {
+	if failure := scanOpenAIStream(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				if c.Request.Context().Err() != nil {
@@ -150,7 +150,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				sr.Error(err)
 			}
 		}
-	}, final.readChat)
+	}, final.readChat); failure != nil {
+		return nil, failure
+	}
 
 	disconnected, gone := final.disconnectedUsage()
 	for _, name := range calls.names(info.UsagePendingReview) {

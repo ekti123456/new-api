@@ -92,7 +92,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 
 	final := streamFinalUsage{info: info}
-	helper.StreamScannerWithUsage(c, resp, info, func(data string, sr *helper.StreamResult) {
+	if failure := scanOpenAIStream(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			sr.Stop(streamErr)
 			return
@@ -137,7 +137,9 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				return
 			}
 		}
-	}, final.readChat)
+	}, final.readChat); failure != nil {
+		return nil, failure
+	}
 
 	if disconnected, ok := final.disconnectedUsage(); ok {
 		return disconnected, nil

@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -103,6 +104,9 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			continue
 		}
 
+		if failure := channel.VerifiedCodexStreamBlock(resp, data); failure != nil {
+			return nil, failure
+		}
 		var streamResp dto.ResponsesStreamResponse
 		if err := common.UnmarshalJsonStr(data, &streamResp); err != nil {
 			logger.LogError(c, "failed to unmarshal buffered responses stream event: "+err.Error())
@@ -269,7 +273,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 
 	final := streamFinalUsage{info: info}
-	helper.StreamScannerWithUsage(c, resp, info, func(data string, sr *helper.StreamResult) {
+	if failure := scanOpenAIStream(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			sr.Stop(streamErr)
 			return
@@ -311,7 +315,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if terminal {
 			sr.Done()
 		}
-	}, final.readResponses)
+	}, final.readResponses); failure != nil {
+		return nil, failure
+	}
 
 	if disconnected, ok := final.disconnectedUsage(); ok {
 		return disconnected, nil
