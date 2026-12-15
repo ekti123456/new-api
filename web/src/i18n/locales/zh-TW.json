@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Image compression": "圖片壓縮",
+    "Skipped below {{limit}} MiB": "未達 {{limit}} MiB，已略過",
+    "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "選取 {{total}} 張 · 快取命中 {{hits}} 張 · 請求內去重 {{duplicates}} 張 · 並行重用 {{shared}} 張",
     "IP rate limits": "IP 速率限制",
     "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "共用同一出口 IP 的使用者共用已啟用的限額。超過限制時會傳回 HTTP 429。",
     "Web pages and static files": "網頁與靜態資源",

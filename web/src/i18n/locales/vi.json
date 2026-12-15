@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Image compression": "Nén ảnh",
+    "Skipped below {{limit}} MiB": "Bỏ qua khi dưới {{limit}} MiB",
+    "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "Đã chọn {{total}} · trúng bộ nhớ đệm {{hits}} · trùng lặp {{duplicates}} · tác vụ dùng chung {{shared}}",
     "IP rate limits": "Giới hạn tần suất theo IP",
     "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "Các máy khách dùng chung IP sẽ dùng chung từng hạn mức đã bật. Yêu cầu vượt hạn mức sẽ nhận HTTP 429.",
     "Web pages and static files": "Trang web và tệp tĩnh",

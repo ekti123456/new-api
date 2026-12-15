@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Image compression": "画像圧縮",
+    "Skipped below {{limit}} MiB": "{{limit}} MiB 未満のためスキップ",
+    "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "対象 {{total}} 枚 · キャッシュ利用 {{hits}} 枚 · 重複 {{duplicates}} 枚 · 並行処理の共有 {{shared}} 枚",
     "IP rate limits": "IP ごとのレート制限",
     "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "同じ IP を使用するクライアントには、有効な制限が共通で適用されます。上限を超えると HTTP 429 が返されます。",
     "Web pages and static files": "ウェブページと静的ファイル",

@@ -21,7 +21,10 @@ import type {
   BillingUsageExample,
 } from '@/features/pricing/types'
 import type { ModelPricingIssue } from '@/features/system-settings/models/pricing-issues'
-import type { RequestPluginRecordItem } from '@/features/usage-logs/types'
+import type {
+  RequestPluginAdminStep,
+  RequestPluginRecordItem,
+} from '@/features/usage-logs/types'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 
 export type TaskPluginProtocolClaim =
@@ -190,6 +193,7 @@ export type RequestPluginDryRunStep = {
   stage: string
   action: string
   effects: number
+  image_compression?: RequestPluginAdminStep['image_compression']
   findings?: Array<{ rule: string; category?: string; count: number }> | null
   duration_ms: number
   error?: string

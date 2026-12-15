@@ -337,7 +337,13 @@ func Apply(body []byte, header http.Header, effects []Effect, protected func(nam
 		return body, nextHeader, nil
 	}
 	var encoded bytes.Buffer
-	encoded.Grow(len(body))
+	capacity := len(body)
+	if capacity >= 1<<20 {
+		// A batch of image replacements can shrink a large document to a
+		// fraction of its input. Count nodes only up to the old reservation.
+		capacity = int(min(int64(capacity), document.encodedSize(int64(capacity))))
+	}
+	encoded.Grow(capacity)
 	document.encode(&encoded)
 	return encoded.Bytes(), nextHeader, nil
 }

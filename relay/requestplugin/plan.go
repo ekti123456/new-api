@@ -74,7 +74,8 @@ type Plan struct {
 	instances []request_plugin_setting.Instance
 	// plugins maps a plugin key to its loaded plugin, nil when it is missing,
 	// disabled or has no request processing part.
-	plugins map[string]*jsplugin.LoadedPlugin
+	plugins                 map[string]*jsplugin.LoadedPlugin
+	builtinImageCompression bool
 	// ingressRan holds the instances in scope at the request's ingress.
 	ingressRan map[string]bool
 	// reports is set when an instance's plugin exports the report hook;
@@ -199,6 +200,9 @@ func newPlanForUser(instances []request_plugin_setting.Instance, cybFilter bool)
 		plan.reports = plan.reports || slices.Contains(plugin.TransformHooks(), jsplugin.ReportHook)
 		plan.replies = plan.replies || slices.Contains(plugin.TransformHooks(), jsplugin.ReplyHook)
 	}
+	if plan != nil {
+		plan.builtinImageCompression = jsplugin.DefaultRegistry.IsFactoryPlugin(plugins["image-compress"])
+	}
 	return plan
 }
 
@@ -311,6 +315,9 @@ type Call struct {
 	Summary *jsplugin.TransformSummary
 	// form is set when Body is the text fields of a multipart form body.
 	form *formBody
+	// Only the host resolves these values, never an incoming JSON field.
+	codex2Responses bool
+	imageScope      [32]byte
 }
 
 // Step is the audit record of one instance run, with the error text an
@@ -389,8 +396,24 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			outcome.Record = append(outcome.Record, entry)
 			continue
 		}
+		if call.Stage == StageOutbound && call.codex2Responses && call.form == nil &&
+			p.builtinImageCompression && instance.Plugin == "image-compress" {
+			// Use this instance's actual input (including any preceding patches).
+			// scanMedia would replace the largest fields with tiny placeholders.
+			threshold := 15 // Existing instances predate the schema default.
+			value := gjson.GetBytes(instance.Config, "minRequestMiB")
+			if value.Type == gjson.Number && value.Num >= 0 && value.Num <= 128 && value.Num == float64(int(value.Num)) {
+				threshold = int(value.Num)
+			}
+			step.ImageCompression = &relaycommon.ImageCompressionStats{BodyBytes: len(outcome.Body), MinRequestMiB: threshold}
+			if len(outcome.Body) < threshold<<20 {
+				step.Action, step.ImageCompression.Skipped = "skip", true
+				outcome.Steps = append(outcome.Steps, step)
+				continue
+			}
+		}
 		started := time.Now()
-		next, class, err := p.runInstance(ctx, call, instance, plugin, outcome.Body, outcome.Headers)
+		next, class, err := p.runInstance(ctx, call, instance, plugin, outcome.Body, outcome.Headers, step.ImageCompression)
 		step.DurationMS = time.Since(started).Milliseconds()
 		for _, finding := range next.findings {
 			step.Findings = append(step.Findings, relaycommon.RequestPluginFinding{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
@@ -449,7 +472,7 @@ type change struct {
 
 // runInstance calls one instance on body and checks its effects. The error
 // class names the failure for the audit.
-func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body []byte, headers []requestpatch.Effect) (change, string, error) {
+func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body []byte, headers []requestpatch.Effect, imageStats *relaycommon.ImageCompressionStats) (change, string, error) {
 	view, media := body, []inlineMedia(nil)
 	if call.form == nil {
 		view, media = scanMedia(body)
@@ -549,14 +572,18 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 			if end == index {
 				return change{}, errorInvalidEffect, fmt.Errorf("effects[%d].media %d does not exist", index, effect.Media)
 			}
-			for offset, result := range processImageEncoders().reencode(ctx, media, effects[index:end]) {
+			for offset, result := range processImageEncoders().compress(ctx, media, effects[index:end], call.imageScope, plugin.Meta.Version, imageStats) {
 				if result.err != nil {
 					return change{}, errorMedia, fmt.Errorf("effects[%d]: %w", index+offset, result.err)
 				}
-				mediaOps = append(mediaOps, result.ops...)
-				if result.change != nil {
-					result.change.Index = effects[index+offset].Media
-					next.record.Media = append(next.record.Media, *result.change)
+				mediaIndex := effects[index+offset].Media
+				ops, record, err := result.image.patch(media[mediaIndex], mediaIndex)
+				if err != nil {
+					return change{}, errorMedia, fmt.Errorf("effects[%d]: %w", index+offset, err)
+				}
+				mediaOps = append(mediaOps, ops...)
+				if record != nil {
+					next.record.Media = append(next.record.Media, *record)
 				}
 			}
 			index = end - 1

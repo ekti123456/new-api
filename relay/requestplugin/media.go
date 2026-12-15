@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MoeForge/moego/webp"
 	"github.com/QuantumNous/new-api/common"
@@ -34,16 +35,22 @@ const (
 
 type imageReencodePool struct {
 	slots  *semaphore.Weighted
-	encode func(context.Context, inlineMedia, requestpatch.Effect) ([]requestpatch.Operation, *relaycommon.RequestPluginMediaChange, error)
+	encode func(context.Context, inlineMedia, requestpatch.Effect) (*encodedImage, error)
+	cache  *imageResultCache
 }
 
 // Read the process limit after startup has loaded .env.
 var processImageEncoders = sync.OnceValue(func() *imageReencodePool {
 	limit := common.GetEnvOrDefault("IMAGE_REENCODE_CONCURRENCY", 0)
 	if limit <= 0 {
-		limit = runtime.GOMAXPROCS(0)
+		limit = min(4, runtime.GOMAXPROCS(0))
 	}
-	return &imageReencodePool{slots: semaphore.NewWeighted(int64(limit)), encode: reencodeMedia}
+	cacheMiB := common.GetEnvOrDefault("IMAGE_REENCODE_CACHE_MIB", 128)
+	return &imageReencodePool{
+		slots:  semaphore.NewWeighted(int64(limit)),
+		encode: reencodeMedia,
+		cache:  newImageResultCache(int64(min(max(cacheMiB, 0), 4096))<<20, 5*time.Minute),
+	}
 })
 
 // inlineMedia is one inline media string of a JSON body: a base64 data URL,
@@ -89,7 +96,25 @@ func scanMedia(body []byte) ([]byte, []inlineMedia) {
 		return body, nil
 	}
 	var view bytes.Buffer
-	view.Grow(len(body))
+	// Reserve space for the text view, not another copy of the original
+	// images. This estimate only sizes the buffer. walkMedia still handles
+	// escaped strings and identifies the actual media in the parsed JSON.
+	capacity := len(body)
+	if capacity >= 1<<20 {
+		for rest := body; len(rest) > 0; {
+			_, payload, found := bytes.Cut(rest, []byte(";base64,"))
+			if !found {
+				break
+			}
+			end := bytes.IndexByte(payload, '"')
+			if end < 0 {
+				break
+			}
+			capacity -= max(0, end-32)
+			rest = payload[end+1:]
+		}
+	}
+	view.Grow(capacity)
 	var media []inlineMedia
 	walkMedia(gjson.ParseBytes(body), "", "", &view, &media)
 	if len(media) == 0 {
@@ -180,14 +205,13 @@ func escapePointer(token string) string {
 }
 
 type mediaReencodeResult struct {
-	ops    []requestpatch.Operation
-	change *relaycommon.RequestPluginMediaChange
-	err    error
+	image *encodedImage
+	err   error
 }
 
 // reencode returns one result per effect, in the order the plugin supplied.
 // Each request waits for only its next image so other requests can take a turn.
-func (p *imageReencodePool) reencode(ctx context.Context, media []inlineMedia, effects []requestpatch.Effect) []mediaReencodeResult {
+func (p *imageReencodePool) reencode(ctx context.Context, media []inlineMedia, effects []requestpatch.Effect, publish func(int, *encodedImage)) []mediaReencodeResult {
 	results := make([]mediaReencodeResult, len(effects))
 	admission, stop := context.WithCancel(ctx)
 	defer stop()
@@ -195,10 +219,19 @@ func (p *imageReencodePool) reencode(ctx context.Context, media []inlineMedia, e
 	for i, effect := range effects {
 		item := media[effect.Media]
 		if item.size() > maxReencodeBytes {
+			if publish != nil {
+				publish(i, nil)
+			}
 			continue
 		}
 		if err := p.slots.Acquire(admission, 1); err != nil {
 			results[i].err = err
+			// Unstarted images may already have another request waiting.
+			if publish != nil {
+				for j := i; j < len(effects); j++ {
+					publish(j, nil)
+				}
+			}
 			break
 		}
 		result := &results[i]
@@ -207,14 +240,21 @@ func (p *imageReencodePool) reencode(ctx context.Context, media []inlineMedia, e
 				if recover() != nil {
 					result.err = fmt.Errorf("media %s cannot be encoded", item.path)
 				}
+				if result.err == nil {
+					result.err = ctx.Err()
+				}
 				if result.err != nil {
+					result.image = nil
 					// Stop admitting work. Earlier images finish so their errors
 					// are still reported in effect order.
 					stop()
 				}
 				p.slots.Release(1)
+				if publish != nil {
+					publish(i, result.image)
+				}
 			}()
-			result.ops, result.change, result.err = p.encode(ctx, item, effect)
+			result.image, result.err = p.encode(ctx, item, effect)
 		}
 		if i == len(effects)-1 {
 			encode()
@@ -226,37 +266,44 @@ func (p *imageReencodePool) reencode(ctx context.Context, media []inlineMedia, e
 	return results
 }
 
-// reencodeMedia decodes an inline image and encodes it again as a
-// media.reencode effect asks. It returns the json.patch operations that
-// replace the media string and its mime type, and the change for the public
-// record; none when the new bytes are not smaller or the image is an
-// animated GIF or over the limits.
-func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Effect) ([]requestpatch.Operation, *relaycommon.RequestPluginMediaChange, error) {
+// The reusable result contains no input paths, original data, request or
+// audit pointers. An empty value records a successful no-op. A nil pointer
+// means a failed or unattempted job and must never enter the cache.
+type encodedImage struct {
+	mime, data    string
+	before, after int
+}
+
+// reencodeMedia decodes and converts one image independently of its position.
+func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Effect) (*encodedImage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	raw, err := base64.StdEncoding.DecodeString(item.data)
 	if err != nil {
-		return nil, nil, fmt.Errorf("media %s is not valid base64", item.path)
+		return nil, fmt.Errorf("media %s is not valid base64", item.path)
 	}
 	config, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
-		return nil, nil, fmt.Errorf("media %s is not a jpeg, png, gif or webp image", item.path)
+		return nil, fmt.Errorf("media %s is not a jpeg, png, gif or webp image", item.path)
 	}
 	if int64(config.Width)*int64(config.Height) > maxReencodePixels || format == "gif" && gifAnimated(raw) {
-		return nil, nil, nil
+		return &encodedImage{}, nil
 	}
 	// With a VP8X chunk the size read above is the canvas the chunk declares,
 	// while the decoder decodes the frame at its own size: the two must agree
 	// for the pixel bound to hold.
 	if format == "webp" {
 		if width, height, err := webpFrameSize(raw); err != nil || width != config.Width || height != config.Height {
-			return nil, nil, fmt.Errorf("media %s cannot be decoded", item.path)
+			return nil, fmt.Errorf("media %s cannot be decoded", item.path)
 		}
 	}
 	if err = ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		return nil, nil, fmt.Errorf("media %s cannot be decoded", item.path)
+		return nil, fmt.Errorf("media %s cannot be decoded", item.path)
 	}
 	bounds := img.Bounds()
 	if longest := max(bounds.Dx(), bounds.Dy()); effect.MaxSide > 0 && longest > effect.MaxSide {
@@ -276,7 +323,7 @@ func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Ef
 		}
 	}
 	if err = ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var encoded bytes.Buffer
 	switch target {
@@ -286,6 +333,11 @@ func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Ef
 			draw.Draw(canvas, canvas.Bounds(), image.White, image.Point{}, draw.Src)
 			draw.Draw(canvas, canvas.Bounds(), img, img.Bounds().Min, draw.Over)
 			img = canvas
+		} else if opaqueImage, ok := img.(*image.NRGBA); ok {
+			// For alpha 255 the premultiplied and straight bytes are identical.
+			// Give jpeg.Encode its RGBA fast path without allocating another
+			// canvas or calling Image.At and boxing a color for every pixel.
+			img = &image.RGBA{Pix: opaqueImage.Pix, Stride: opaqueImage.Stride, Rect: opaqueImage.Rect}
 		}
 		quality := effect.Quality
 		if quality == 0 {
@@ -297,19 +349,27 @@ func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Ef
 	case "webp":
 		err = webp.Encode(&encoded, img)
 	default:
-		return nil, nil, fmt.Errorf("format %q is not supported", effect.Format)
+		return nil, fmt.Errorf("format %q is not supported", effect.Format)
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("media %s cannot be encoded as %s", item.path, target)
+		return nil, fmt.Errorf("media %s cannot be encoded as %s", item.path, target)
 	}
 	if encoded.Len() >= len(raw) {
-		return nil, nil, nil
+		return &encodedImage{}, nil
 	}
 
-	mime := "image/" + target
-	payload := base64.StdEncoding.EncodeToString(encoded.Bytes())
+	return &encodedImage{mime: "image/" + target, data: base64.StdEncoding.EncodeToString(encoded.Bytes()), before: len(raw), after: encoded.Len()}, nil
+}
+
+// patch binds the immutable result to this occurrence only. A duplicate can
+// be a data URL in one turn and a separate data/MIME pair in another.
+func (img *encodedImage) patch(item inlineMedia, index int) ([]requestpatch.Operation, *relaycommon.RequestPluginMediaChange, error) {
+	if img == nil || img.data == "" {
+		return nil, nil, nil
+	}
+	payload := img.data
 	if item.mimePath == "" {
-		payload = "data:" + mime + ";base64," + payload
+		payload = "data:" + img.mime + ";base64," + payload
 	}
 	value, err := common.Marshal(payload)
 	if err != nil {
@@ -317,16 +377,17 @@ func reencodeMedia(ctx context.Context, item inlineMedia, effect requestpatch.Ef
 	}
 	ops := []requestpatch.Operation{{Op: "replace", Path: item.path, Value: value}}
 	if item.mimePath != "" {
-		mimeValue, err := common.Marshal(mime)
+		mimeValue, err := common.Marshal(img.mime)
 		if err != nil {
 			return nil, nil, err
 		}
 		ops = append(ops, requestpatch.Operation{Op: "replace", Path: item.mimePath, Value: mimeValue})
 	}
 	return ops, &relaycommon.RequestPluginMediaChange{
-		From:     relaycommon.RequestPluginMediaForm{Mime: item.mime, Bytes: len(raw)},
-		To:       relaycommon.RequestPluginMediaForm{Mime: mime, Bytes: encoded.Len()},
-		Lossless: target != "jpeg",
+		Index:    index,
+		From:     relaycommon.RequestPluginMediaForm{Mime: strings.Clone(item.mime), Bytes: img.before},
+		To:       relaycommon.RequestPluginMediaForm{Mime: img.mime, Bytes: img.after},
+		Lossless: img.mime != "image/jpeg",
 	}, nil
 }
 

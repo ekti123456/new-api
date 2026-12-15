@@ -6,13 +6,25 @@ export const meta = {
     en: "Compresses large images in requests before they are sent upstream",
     zh: "发送到上游前压缩请求中的大图片",
   },
-  version: "1.0.0",
+  version: "1.1.0",
   author: { name: "QuantumNous" },
   // A failure sends the images as they are, which is safe.
   optional: true,
   configSchema: {
     type: "object",
     properties: {
+      // The host evaluates this before replacing base64 strings with media placeholders.
+      minRequestMiB: {
+        type: "integer",
+        title: { en: "Minimum Codex2 Responses request size (MiB)", zh: "Codex2 Responses 最小请求体大小（MiB）" },
+        description: {
+          en: "Skip image compression below this total JSON size on bound Codex2 Responses channels. At or above it, use the image rules below. Set 0 to use only the image rules.",
+          zh: "仅对已绑定的 Codex2 Responses 请求生效。完整 JSON 小于此值时保留原图，达到后按下方单图规则处理。填 0 始终按单图规则处理。",
+        },
+        minimum: 0,
+        maximum: 128,
+        default: 15,
+      },
       mode: {
         type: "string",
         title: { en: "Compression mode", zh: "压缩方式" },

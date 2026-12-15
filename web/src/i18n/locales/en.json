@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Image compression": "Image compression",
+    "Skipped below {{limit}} MiB": "Skipped below {{limit}} MiB",
+    "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared",
     "IP rate limits": "IP rate limits",
     "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.",
     "Web pages and static files": "Web pages and static files",

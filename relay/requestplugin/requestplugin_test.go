@@ -520,14 +520,14 @@ func TestMediaReencodeSharesCapacityAcrossRequests(t *testing.T) {
 		started := make(chan imageJob, 5)
 		pool := imageReencodePool{
 			slots: semaphore.NewWeighted(2),
-			encode: func(ctx context.Context, item inlineMedia, _ requestpatch.Effect) ([]requestpatch.Operation, *relaycommon.RequestPluginMediaChange, error) {
+			encode: func(ctx context.Context, item inlineMedia, _ requestpatch.Effect) (*encodedImage, error) {
 				job := imageJob{path: item.path, finish: make(chan struct{})}
 				started <- job
 				select {
 				case <-job.finish:
-					return nil, nil, nil
+					return &encodedImage{}, nil
 				case <-ctx.Done():
-					return nil, nil, ctx.Err()
+					return nil, ctx.Err()
 				}
 			},
 		}
@@ -539,7 +539,7 @@ func TestMediaReencodeSharesCapacityAcrossRequests(t *testing.T) {
 				effects[i] = requestpatch.Effect{Type: requestpatch.EffectMediaReencode, Media: i}
 			}
 			done := make(chan []mediaReencodeResult, 1)
-			go func() { done <- pool.reencode(ctx, media, effects) }()
+			go func() { done <- pool.reencode(ctx, media, effects, nil) }()
 			synctest.Wait()
 			return done
 		}

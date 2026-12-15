@@ -127,7 +127,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
-		jsonData, pluginErr := requestplugin.Outbound(c, info, jsonData)
+		jsonData, pluginErr := requestplugin.OutboundWithImageScope(c, info, jsonData, relaychannel.Codex2ImageScope)
 		if pluginErr != nil {
 			return pluginErr
 		}

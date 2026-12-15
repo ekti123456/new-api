@@ -1,6 +1,7 @@
 package relay
 
 import (
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -10,7 +11,7 @@ import (
 // Plugins see the converted payload before channel overrides, and egress
 // checks see the final bytes. With no plugin instances both hooks are no-ops.
 func applyRelayRequestOverrides(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, *types.NewAPIError) {
-	body, apiErr := requestplugin.Outbound(c, info, body)
+	body, apiErr := requestplugin.OutboundWithImageScope(c, info, body, relaychannel.Codex2ImageScope)
 	if apiErr != nil {
 		return nil, apiErr
 	}

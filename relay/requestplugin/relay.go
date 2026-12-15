@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
@@ -351,12 +352,21 @@ var attemptStages = []struct {
 // override, which has the last word. It returns the body for the override;
 // the header.patch effects wait on info for ApplyHeaderOverride.
 func Outbound(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, *types.NewAPIError) {
+	return OutboundWithImageScope(c, info, body, nil)
+}
+
+// OutboundWithImageScope keeps the destination binding in the channel layer.
+// Resolve it only for actual Responses attempts with the built-in compressor.
+func OutboundWithImageScope(c *gin.Context, info *relaycommon.RelayInfo, body []byte, resolve func(*gin.Context, *relaycommon.RelayInfo) ([32]byte, bool)) ([]byte, *types.NewAPIError) {
 	plan := planOf(c)
 	if plan == nil {
 		return body, nil
 	}
 	call := attemptCall(c, info)
 	call.Body = body
+	if resolve != nil && plan.builtinImageCompression && info.RelayMode == relayconstant.RelayModeResponses {
+		call.imageScope, call.codex2Responses = resolve(c, info)
+	}
 	// Egress runs on the body the param override leaves.
 	for _, attempt := range attemptStages[:2] {
 		call.Stage, call.Late = attempt.stage, attempt.late
@@ -580,13 +590,15 @@ func contentText(content gjson.Result) (int, bool) {
 // DryRunInput is a dry run: Body is a request already in Format, run through
 // every stage with the saved instances and the bindings of a channel.
 type DryRunInput struct {
-	Format  string
-	Path    string
-	Model   string
-	Group   string
-	Channel *jsplugin.TransformChannel
-	Bound   []string
-	Body    []byte
+	// A preview never populates the live image cache.
+	Codex2Responses bool
+	Format          string
+	Path            string
+	Model           string
+	Group           string
+	Channel         *jsplugin.TransformChannel
+	Bound           []string
+	Body            []byte
 	// ModifierEffort is the reasoning effort the modifiers of Model set, ""
 	// if none.
 	ModifierEffort string
@@ -652,6 +664,7 @@ func DryRun(ctx context.Context, input DryRunInput) DryRunResult {
 		return result
 	}
 	call := Call{Format: input.Format, Path: input.Path, Model: input.Model, UpstreamModel: input.Model, Group: input.Group, User: input.User, Body: input.Body}
+	call.codex2Responses = input.Codex2Responses
 	stages := append([]struct {
 		stage string
 		late  bool

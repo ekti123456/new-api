@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
@@ -52,6 +53,17 @@ func GetRequestPluginInstances(c *gin.Context) {
 			bindable[i] = instance
 		}
 		instances = bindable
+	} else if plugin, ok := jsplugin.DefaultRegistry.GetIgnoringMasterSwitch("image-compress"); ok && jsplugin.DefaultRegistry.IsFactoryPlugin(plugin) {
+		// Show the effective threshold on instances saved before this option
+		// existed. Never mutate the shared settings snapshot or a user override.
+		instances = slices.Clone(instances)
+		for i := range instances {
+			if instances[i].Plugin == "image-compress" {
+				if config, err := plugin.ValidateConfig(instances[i].Config); err == nil {
+					instances[i].Config = config
+				}
+			}
+		}
 	}
 	common.ApiSuccess(c, gin.H{"instances": instances})
 }
@@ -239,7 +251,8 @@ func DryRunRequestPlugins(c *gin.Context) {
 		input.Instance = &normalized[0]
 	}
 	if request.ChannelID > 0 {
-		channel, err := model.GetChannelById(request.ChannelID, false)
+		responses := request.Path == "/v1/responses"
+		channel, err := model.GetChannelById(request.ChannelID, responses)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Channel does not exist"))
 			return
@@ -250,6 +263,19 @@ func DryRunRequestPlugins(c *gin.Context) {
 		}
 		input.Channel = &jsplugin.TransformChannel{ID: channel.Id, Type: channel.Type}
 		input.Bound = channel.GetSetting().RequestPlugins
+		if responses {
+			// A preview must not allocate or rotate a channel key. Mixed routes
+			// use the old behavior unless every key has a matching binding.
+			matches := relaychannel.NewCodex2APIPolicyDestinationMatcher()
+			keys := channel.GetKeys()
+			input.Codex2Responses = len(keys) > 0
+			for _, key := range keys {
+				if !matches(channel.GetBaseURL(), key) {
+					input.Codex2Responses = false
+					break
+				}
+			}
+		}
 	}
 	common.ApiSuccess(c, requestplugin.DryRun(c.Request.Context(), input))
 }

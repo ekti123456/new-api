@@ -876,6 +876,26 @@ func IsCodex2APIPolicyDestination(baseURL, apiKey string) bool {
 	return Codex2APIPolicyDestinationStatus(baseURL, apiKey) == "matched"
 }
 
+// Codex2ImageScope resolves the selected channel on every attempt. The body
+// threshold needs only a bound destination. Cross-request reuse additionally
+// requires an explicit, coherent conversation, never a prompt cache key.
+func Codex2ImageScope(c *gin.Context, info *relaycommon.RelayInfo) ([32]byte, bool) {
+	if info == nil || info.ChannelMeta == nil || !IsCodex2APIPolicyDestination(info.ChannelBaseUrl, info.ApiKey) {
+		return [32]byte{}, false
+	}
+	if info.UserId <= 0 || info.ChannelId <= 0 {
+		return [32]byte{}, true
+	}
+	session := analyzeNewAPIPolicyRootSession(c, info, "")
+	if session.state != newAPIPolicyRootSessionResolved || session.rootID == "" || session.turnLineageConflict ||
+		(session.relation == newAPIPolicyRootSessionRelationRelated && session.threadID == "") {
+		return [32]byte{}, true
+	}
+	// Keep sibling agents, users, tokens and channel retries in separate scopes.
+	key := fmt.Sprintf("%d/%d/%d/%q/%q", info.UserId, info.TokenId, info.ChannelId, session.rootID, session.threadID)
+	return sha256.Sum256([]byte(key)), true
+}
+
 // NewCodex2APIPolicyDestinationMatcher takes one request-local configuration
 // snapshot when routing must inspect several channels. It avoids decoding the
 // same policy settings for every candidate; no snapshot survives the request.

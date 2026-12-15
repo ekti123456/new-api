@@ -36,7 +36,18 @@ type RequestPluginStep struct {
 	Findings   []RequestPluginFinding `json:"findings,omitempty"`
 	DurationMS int64                  `json:"duration_ms"`
 	// Error is the class of a failure.
-	Error string `json:"error_class,omitempty"`
+	Error            string                 `json:"error_class,omitempty"`
+	ImageCompression *ImageCompressionStats `json:"image_compression,omitempty"`
+}
+
+// ImageCompressionStats is admin-only. Never log image or session digests.
+type ImageCompressionStats struct {
+	BodyBytes     int  `json:"body_bytes"`
+	MinRequestMiB int  `json:"min_request_mib"`
+	Skipped       bool `json:"skipped,omitempty"`
+	CacheHits     int  `json:"cache_hits,omitempty"`
+	Duplicates    int  `json:"duplicates,omitempty"`
+	Coalesced     int  `json:"coalesced,omitempty"`
 }
 
 // RequestPluginRecord is the public log entry of a request plugin instance

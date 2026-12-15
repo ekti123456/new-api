@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Image compression": "Сжатие изображений",
+    "Skipped below {{limit}} MiB": "Пропущено при размере менее {{limit}} МиБ",
+    "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "Выбрано {{total}} · из кеша {{hits}} · дубликатов {{duplicates}} · совместных задач {{shared}}",
     "IP rate limits": "Ограничения по IP-адресу",
     "Clients sharing an IP share each enabled limit. Requests over the limit return HTTP 429.": "Клиенты с одним IP-адресом делят каждый включённый лимит. При превышении возвращается HTTP 429.",
     "Web pages and static files": "Веб-страницы и статические файлы",

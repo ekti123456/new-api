@@ -452,6 +452,7 @@ export function RequestPluginAdminSteps(props: {
           ),
         ]
         const error = step.error_class || step.error
+        const compression = step.image_compression
         return (
           <div
             key={id}
@@ -478,6 +479,32 @@ export function RequestPluginAdminSteps(props: {
                   value: formatNumber(step.duration_ms, locale),
                 })}
               />
+            )}
+            {compression && (
+              <>
+                <DetailRow
+                  label={t('Request body')}
+                  value={`${formatNumber(compression.body_bytes, locale)} B`}
+                />
+                <DetailRow
+                  label={t('Image compression')}
+                  value={
+                    compression.skipped
+                      ? t('Skipped below {{limit}} MiB', {
+                          limit: compression.min_request_mib,
+                        })
+                      : t(
+                          '{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared',
+                          {
+                            total: step.effects ?? 0,
+                            hits: compression.cache_hits ?? 0,
+                            duplicates: compression.duplicates ?? 0,
+                            shared: compression.coalesced ?? 0,
+                          }
+                        )
+                  }
+                />
+              </>
             )}
             {error && <DetailRow label={t('Error')} value={error} mono />}
             {rules.length > 0 && (

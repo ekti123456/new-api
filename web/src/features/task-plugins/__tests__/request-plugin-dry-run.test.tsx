@@ -214,6 +214,36 @@ test('a dry run with nothing to record says users see nothing about it', async (
   ).toBeVisible()
 })
 
+test('an image size skip is explained in the dry run and leaves the public record empty', async () => {
+  const { user } = renderDryRun({
+    rejected: null,
+    failed: null,
+    steps: [
+      {
+        instance: 'images',
+        name: 'Images',
+        plugin: 'image-compress',
+        stage: 'outbound',
+        action: 'skip',
+        effects: 0,
+        duration_ms: 0,
+        image_compression: {
+          body_bytes: 15728639,
+          min_request_mib: 15,
+          skipped: true,
+        },
+      },
+    ],
+    record: [],
+    body: {},
+  })
+  await user.click(screen.getByRole('button', { name: 'Run' }))
+  expect(await screen.findByText('Skipped below 15 MiB')).toBeVisible()
+  expect(
+    screen.getByText('Nothing about this request is shown in user logs.')
+  ).toBeVisible()
+})
+
 test('a body that is not a JSON object is reported before anything is sent', async () => {
   const { post, user } = renderDryRun({
     rejected: null,

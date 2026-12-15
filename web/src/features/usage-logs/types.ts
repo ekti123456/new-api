@@ -573,6 +573,15 @@ export type RequestPluginAdminStep = {
   version?: string
   stage: string
   action?: string
+  effects?: number
+  image_compression?: {
+    body_bytes: number
+    min_request_mib: number
+    skipped?: boolean
+    cache_hits?: number
+    duplicates?: number
+    coalesced?: number
+  }
   duration_ms?: number
   error?: string
   error_class?: string

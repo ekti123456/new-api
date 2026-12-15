@@ -341,6 +341,11 @@ function DryRunResult(props: {
               if (step.action === 'continue') action = t('Passed')
               if (step.action === 'reject') action = t('Refused')
               if (step.action === 'unchecked') action = t('Not checked')
+              if (step.image_compression?.skipped) {
+                action = t('Skipped below {{limit}} MiB', {
+                  limit: step.image_compression.min_request_mib,
+                })
+              }
               return (
                 <TableRow key={`${step.instance}-${step.stage}`}>
                   <TableCell className='max-w-48 break-words whitespace-normal'>

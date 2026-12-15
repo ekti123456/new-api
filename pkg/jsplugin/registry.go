@@ -121,6 +121,17 @@ func (r *Registry) Get(platform string) (*LoadedPlugin, bool) {
 	return r.Generation().Get(platform)
 }
 
+// IsFactoryPlugin checks the actual plugin held by a request. A custom
+// override can share a built-in key even while the active generation changes.
+func (r *Registry) IsFactoryPlugin(plugin *LoadedPlugin) bool {
+	if plugin == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.factory[plugin.Meta.Key] == plugin
+}
+
 // GetIgnoringMasterSwitch returns the plugin of key as Get does, and with
 // the master switch off, the enabled plugin the switch leaves out. Request
 // processing looks plugins up with it: the master switch covers task and

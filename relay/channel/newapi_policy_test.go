@@ -1527,6 +1527,60 @@ func TestCodex2APIPolicyDestinationStatusDistinguishesTargetAndKeyMismatch(t *te
 	require.False(t, IsCodex2APIPolicyDestination(target+"/v1", "sk-other-key"))
 }
 
+func TestCodex2ImageScopeRequiresBoundDestinationAndCoherentSession(t *testing.T) {
+	const root = "01926917-ae08-7311-9aaa-1234aa1b4c0a"
+	const child = "01926917-ae08-7312-9aaa-1234aa1b4c0b"
+	const target = "https://api.example.test/base"
+	const credential = "fixture-key"
+	digest := sha256.Sum256([]byte(credential))
+	configurePolicyTest(t, []newAPIPolicyBinding{{
+		PlatformID: "fixture", Target: target, CodexKeyFingerprint: hex.EncodeToString(digest[:]),
+		Secret: strings.Repeat("x", 32), Enabled: true,
+	}})
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	meta := &relaycommon.ChannelMeta{ChannelId: 9, ChannelBaseUrl: target, ApiKey: credential}
+	info := &relaycommon.RelayInfo{UserId: 10, TokenId: 11, ChannelMeta: meta, Request: &dto.OpenAIResponsesRequest{PromptCacheKey: []byte(`"shared-prompt-template"`)}}
+	scope, ok := Codex2ImageScope(c, info)
+	require.True(t, ok)
+	require.Zero(t, scope)
+	c.Request.Header.Set("Session-Id", root)
+	original, ok := Codex2ImageScope(c, info)
+	require.True(t, ok)
+	require.NotZero(t, original)
+	for _, tc := range []struct {
+		name                 string
+		user, token, channel int
+		session              string
+	}{
+		{"another user", 12, 11, 9, root}, {"another token", 10, 12, 9, root}, {"another channel", 10, 11, 12, root}, {"another session", 10, 11, 9, child},
+	} {
+		copy := *info
+		channelCopy := *meta
+		copy.ChannelMeta = &channelCopy
+		copy.UserId, copy.TokenId, copy.ChannelId = tc.user, tc.token, tc.channel
+		c.Request.Header.Set("Session-Id", tc.session)
+		s, enabled := Codex2ImageScope(c, &copy)
+		require.True(t, enabled)
+		assert.NotZero(t, s, tc.name)
+		assert.NotEqual(t, original, s, tc.name)
+	}
+	c.Request.Header.Set("Session-Id", root)
+	c.Request.Header.Set("Thread-Id", child)
+	c.Request.Header.Set("X-Codex-Parent-Thread-Id", root)
+	agent, ok := Codex2ImageScope(c, info)
+	require.True(t, ok)
+	assert.NotZero(t, agent)
+	assert.NotEqual(t, original, agent)
+	c.Request.Header.Set("Session_id", child)
+	ambiguous, ok := Codex2ImageScope(c, info)
+	require.True(t, ok)
+	assert.Zero(t, ambiguous)
+	meta.ApiKey = "other-key"
+	_, ok = Codex2ImageScope(c, info)
+	assert.False(t, ok)
+}
+
 func configurePolicyTest(t *testing.T, bindings []newAPIPolicyBinding) {
 	t.Helper()
 	raw, err := common2.Marshal(bindings)
