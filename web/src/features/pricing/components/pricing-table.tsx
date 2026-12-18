@@ -26,6 +26,7 @@ import {
   DataTableView,
   useDataTable,
 } from '@/components/data-table'
+import type { PerfModelSummary } from '@/features/performance-metrics/types'
 
 import { DEFAULT_PRICING_PAGE_SIZE, DEFAULT_TOKEN_UNIT } from '../constants'
 import type { PricingModel, TokenUnit } from '../types'
@@ -33,6 +34,7 @@ import { usePricingColumns } from './pricing-columns'
 
 export interface PricingTableProps {
   models: PricingModel[]
+  perfMap?: ReadonlyMap<string, PerfModelSummary>
   isLoading?: boolean
   priceRate?: number
   usdExchangeRate?: number
@@ -61,6 +63,7 @@ export function PricingTable(props: PricingTableProps) {
   })
 
   const columns = usePricingColumns({
+    perfMap: props.perfMap,
     tokenUnit,
     priceRate,
     usdExchangeRate,

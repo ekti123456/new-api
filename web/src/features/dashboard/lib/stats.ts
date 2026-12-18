@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import dayjs from 'dayjs'
+
 import type { QuotaDataItem } from '@/features/dashboard/types'
+import { cacheHitRate } from '@/lib/cache-hit-rate'
+import type { TimeGranularity } from '@/lib/time'
 
 /**
  * Safe division: handles NaN and Infinity cases
@@ -27,7 +31,7 @@ export function safeDivide(
   precision: number = 3
 ): number {
   const result = value / divisor
-  if (isNaN(result) || !isFinite(result)) return 0
+  if (!Number.isFinite(result)) return 0
   const factor = Math.pow(10, precision)
   return Math.round(result * factor) / factor
 }
@@ -36,12 +40,50 @@ export function safeDivide(
  * Calculate aggregated statistics from quota data
  */
 export function calculateDashboardStats(data: QuotaDataItem[]) {
-  return data.reduce(
-    (acc, item) => ({
-      totalQuota: acc.totalQuota + (Number(item.quota) || 0),
-      totalCount: acc.totalCount + (Number(item.count) || 0),
-      totalTokens: acc.totalTokens + (Number(item.token_used) || 0),
-    }),
-    { totalQuota: 0, totalCount: 0, totalTokens: 0 }
-  )
+  const totals = {
+    totalQuota: 0,
+    totalCount: 0,
+    totalTokens: 0,
+    cacheInput: 0,
+    cacheRead: 0,
+  }
+  for (const item of data) {
+    totals.totalQuota += Number(item.quota) || 0
+    totals.totalCount += Number(item.count) || 0
+    totals.totalTokens += Number(item.token_used) || 0
+    addCache(totals, item)
+  }
+  return {
+    ...totals,
+    cacheHitRate: cacheHitRate(totals.cacheRead, totals.cacheInput),
+  }
+}
+
+function addCache(
+  totals: { cacheRead: number; cacheInput: number },
+  row: QuotaDataItem
+) {
+  const read = Number(row.cache_read_tokens)
+  const input = Number(row.cache_input_tokens)
+  if (cacheHitRate(read, input) === null) return
+  totals.cacheRead += read
+  totals.cacheInput += input
+}
+
+export function dashboardCacheSeries(
+  rows: QuotaDataItem[],
+  granularity: TimeGranularity
+) {
+  const buckets = new Map<number, { cacheInput: number; cacheRead: number }>()
+  for (const row of rows) {
+    const ts = dayjs.unix(row.created_at).startOf(granularity).unix()
+    if (!Number.isFinite(ts)) continue
+    const totals = buckets.get(ts) ?? { cacheInput: 0, cacheRead: 0 }
+    addCache(totals, row)
+    buckets.set(ts, totals)
+  }
+  return Array.from(buckets, ([ts, totals]) => ({
+    ts,
+    cache_hit_rate: cacheHitRate(totals.cacheRead, totals.cacheInput),
+  })).sort((a, b) => a.ts - b.ts)
 }

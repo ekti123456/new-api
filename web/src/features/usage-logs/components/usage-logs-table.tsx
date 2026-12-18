@@ -76,27 +76,29 @@ function deserializeLogTypeFilter(value: unknown): unknown[] {
 // These widths also set the table's minimum width. Extra user-selected
 // columns can scroll, while a long value in one row cannot push others offscreen.
 const tabletColumns: Record<string, number> = {
-  created_at: 111,
-  channel: 88,
-  user: 101,
-  token_name: 130,
+  created_at: 109,
+  channel: 64,
+  user: 87,
+  token_name: 110,
   request_type: 104,
-  model_name: 146,
+  model_name: 130,
   is_stream: 86,
-  prompt_tokens: 127,
-  quota: 95,
-  use_time: 106,
+  prompt_tokens: 121,
+  cache_hit_rate: 66,
+  quota: 97,
+  use_time: 94,
   content: 108,
 }
 const portraitColumns: Record<string, number> = {
   ...tabletColumns,
-  created_at: 107,
-  user: 82,
-  token_name: 82,
-  model_name: 120,
-  prompt_tokens: 109,
-  quota: 91,
-  use_time: 98,
+  created_at: 92,
+  user: 63,
+  token_name: 63,
+  model_name: 99,
+  prompt_tokens: 108,
+  cache_hit_rate: 61,
+  quota: 93,
+  use_time: 90,
 }
 const tabletCells: Record<string, string> = {
   created_at: 'whitespace-normal',
@@ -106,8 +108,7 @@ const tabletCells: Record<string, string> = {
   token_name: '[&>div]:max-w-full',
   model_name: '[&>div]:max-w-full',
   prompt_tokens: 'whitespace-normal [&>div>div]:flex-wrap [&>div>div]:gap-y-0',
-  quota:
-    '[&_.inline-flex]:max-w-full [&_.inline-flex]:flex-wrap [&_span.inline-flex]:h-auto [&_span.inline-flex]:min-h-6 [&_span.inline-flex]:px-1.5',
+  quota: '[&_.inline-flex]:max-w-full [&_span.inline-flex]:px-1.5',
   content: '[&_button]:max-w-full',
 }
 
@@ -261,11 +262,14 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
           'No usage logs available. Logs will appear here once API calls are made.'
         )}
         skeletonKeyPrefix='usage-log-skeleton'
-        applyHeaderSize
+        applyHeaderSize={!isCommon || isTablet}
         tableClassName={cn(
+          isCommon &&
+            'xl:[&_[data-slot=table]]:min-w-full! xl:[&_col]:w-auto! xl:max-[1408px]:[&_td]:px-1.5 xl:max-[1408px]:[&_th]:px-1.5',
           isTablet &&
             '[&_[data-slot=table]]:table-fixed! [&_[data-slot=table]_td]:px-1.5 [&_[data-slot=table]_th]:px-1.5',
-          narrow && '[&_td[data-column-id=user]_[data-slot=avatar]]:hidden',
+          narrow &&
+            '[&_td[data-column-id=user]_[data-slot=avatar]]:hidden [&_td[data-column-id=token_name]_svg]:hidden [&_td[data-column-id=prompt_tokens]_span]:text-xs!',
           '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
         )}
         mobile={

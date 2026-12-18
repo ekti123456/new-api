@@ -16,12 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+export type CacheRatePoint = {
+  ts: number
+  cache_hit_rate: number | null
+}
+
 export type PerformanceSeriesPoint = {
   ts: number
   avg_ttft_ms: number
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
+  cache_hit_rate?: number | null
 }
 
 export type PerformanceGroup = {
@@ -30,6 +36,7 @@ export type PerformanceGroup = {
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
+  cache_hit_rate?: number | null
   series: PerformanceSeriesPoint[]
 }
 
@@ -39,6 +46,8 @@ export type PerformanceMetricsData = {
   data: {
     model_name: string
     series_schema?: string
+    cache_hit_rate?: number | null
+    cache_series?: CacheRatePoint[]
     groups: PerformanceGroup[]
   }
 }
@@ -48,6 +57,7 @@ export type PerfModelSummary = {
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
+  cache_hit_rate?: number | null
   recent_success_rates?: number[]
   request_count?: number
 }

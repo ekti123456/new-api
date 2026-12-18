@@ -414,12 +414,15 @@ type RecordConsumeLogParams struct {
 	Other            map[string]interface{} `json:"other"`
 }
 
-func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
+// RecordConsumeLog also returns the measurement for Pricing, which is
+// independent of the switches for saving individual logs and dashboard data.
+func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) CacheUsage {
+	cache := params.inputCacheUsage()
 	if c != nil {
 		common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	}
 	if !common.LogConsumeEnabled {
-		return
+		return cache
 	}
 	logger.LogInfo(c, fmt.Sprintf("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
 	username := c.GetString("username")
@@ -463,18 +466,20 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if common.DataExportEnabled {
 		LogUserAgentStat(userId, username, createdAt, c.Request.UserAgent())
 		LogQuotaData(QuotaDataLogParams{
-			UserID:    userId,
-			Username:  username,
-			ModelName: params.ModelName,
-			Quota:     params.Quota,
-			CreatedAt: createdAt,
-			TokenUsed: params.PromptTokens + params.CompletionTokens,
-			UseGroup:  params.Group,
-			TokenID:   params.TokenId,
-			ChannelID: params.ChannelId,
-			NodeName:  common.NodeName,
+			UserID:     userId,
+			Username:   username,
+			ModelName:  params.ModelName,
+			Quota:      params.Quota,
+			CreatedAt:  createdAt,
+			TokenUsed:  params.PromptTokens + params.CompletionTokens,
+			CacheUsage: cache,
+			UseGroup:   params.Group,
+			TokenID:    params.TokenId,
+			ChannelID:  params.ChannelId,
+			NodeName:   common.NodeName,
 		})
 	}
+	return cache
 }
 
 type RecordTaskBillingLogParams struct {

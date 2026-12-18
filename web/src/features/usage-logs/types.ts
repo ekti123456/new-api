@@ -219,6 +219,10 @@ export interface LogOtherData {
   text_input?: number
   text_output?: number
   cache_tokens?: number
+  cache_write_tokens?: number
+  cache_usage_unavailable?: boolean
+  input_tokens_total?: number
+  usage_semantic?: string
   cache_creation_tokens?: number
   cache_creation_tokens_5m?: number
   cache_creation_tokens_1h?: number

@@ -118,6 +118,7 @@ func GetPerfMetrics(c *gin.Context) {
 	}
 
 	result.Groups = filterActiveGroups(result.Groups)
+	result.CacheHitRate, result.CacheSeries = perfmetrics.AggregateCache(result.Groups)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

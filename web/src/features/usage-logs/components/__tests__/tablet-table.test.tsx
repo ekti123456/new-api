@@ -122,6 +122,7 @@ test('an admin can hide request type in View and the column stays hidden on remo
   const user = userEvent.setup()
   const table = renderLogs()
   await screen.findByText('member-1')
+  expect(screen.getAllByRole('cell', { name: '0%' })).toHaveLength(2)
   await user.click(screen.getByRole('button', { name: 'View' }))
   await user.click(
     await screen.findByRole('menuitemcheckbox', { name: 'Request type' })
@@ -173,7 +174,7 @@ function setViewport(width: number) {
   })
 }
 
-test('the landscape tablet starts with seven columns and keeps the desktop preference intact', async () => {
+test('the landscape tablet starts with eight columns and keeps the desktop preference intact', async () => {
   setViewport(1133)
   const desktop = JSON.stringify({
     channel: false,
@@ -186,7 +187,17 @@ test('the landscape tablet starts with seven columns and keeps the desktop prefe
   await screen.findByText('member-2')
   expect(
     screen.getAllByRole('columnheader').map((element) => element.textContent)
-  ).toEqual(['Time', 'Channel', 'User', 'Model', 'Tokens', 'Cost', 'Timing'])
+  ).toEqual([
+    'Time',
+    'Channel',
+    'User',
+    'Model',
+    'Tokens',
+    'Cache rate',
+    'Cost',
+    'Timing',
+  ])
+  expect(screen.getAllByRole('cell', { name: '0%' })).toHaveLength(2)
   await user.click(screen.getByRole('button', { name: 'View' }))
   await user.click(
     await screen.findByRole('menuitemcheckbox', { name: 'Request type' })

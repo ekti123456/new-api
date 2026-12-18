@@ -1,6 +1,10 @@
 package perfmetrics
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/QuantumNous/new-api/model"
+)
 
 type Store interface {
 	Record(sample Sample)
@@ -8,6 +12,7 @@ type Store interface {
 }
 
 type Sample struct {
+	Cache        model.CacheUsage
 	Model        string
 	Group        string
 	LatencyMs    int64
@@ -68,14 +73,17 @@ type QueryParams struct {
 }
 
 type BucketPoint struct {
-	Ts           int64   `json:"ts"`
-	AvgTtftMs    int64   `json:"avg_ttft_ms"`
-	AvgLatencyMs int64   `json:"avg_latency_ms"`
-	SuccessRate  float64 `json:"success_rate"`
-	AvgTps       float64 `json:"avg_tps"`
+	cache        model.CacheUsage
+	CacheHitRate *float64 `json:"cache_hit_rate"`
+	Ts           int64    `json:"ts"`
+	AvgTtftMs    int64    `json:"avg_ttft_ms"`
+	AvgLatencyMs int64    `json:"avg_latency_ms"`
+	SuccessRate  float64  `json:"success_rate"`
+	AvgTps       float64  `json:"avg_tps"`
 }
 
 type GroupResult struct {
+	CacheHitRate *float64      `json:"cache_hit_rate"`
 	Group        string        `json:"group"`
 	AvgTtftMs    int64         `json:"avg_ttft_ms"`
 	AvgLatencyMs int64         `json:"avg_latency_ms"`
@@ -84,13 +92,21 @@ type GroupResult struct {
 	Series       []BucketPoint `json:"series"`
 }
 
+type CacheRatePoint struct {
+	Ts           int64    `json:"ts"`
+	CacheHitRate *float64 `json:"cache_hit_rate"`
+}
+
 type QueryResult struct {
-	ModelName    string        `json:"model_name"`
-	SeriesSchema string        `json:"series_schema"`
-	Groups       []GroupResult `json:"groups"`
+	CacheHitRate *float64         `json:"cache_hit_rate"`
+	CacheSeries  []CacheRatePoint `json:"cache_series"`
+	ModelName    string           `json:"model_name"`
+	SeriesSchema string           `json:"series_schema"`
+	Groups       []GroupResult    `json:"groups"`
 }
 
 type ModelSummary struct {
+	CacheHitRate       *float64  `json:"cache_hit_rate"`
 	ModelName          string    `json:"model_name"`
 	AvgLatencyMs       int64     `json:"avg_latency_ms"`
 	SuccessRate        float64   `json:"success_rate"`
@@ -110,6 +126,7 @@ type bucketKey struct {
 }
 
 type counters struct {
+	cache          model.CacheUsage
 	requestCount   int64
 	successCount   int64
 	totalLatencyMs int64
@@ -120,19 +137,23 @@ type counters struct {
 }
 
 type atomicBucket struct {
-	requestCount   atomic.Int64
-	successCount   atomic.Int64
-	totalLatencyMs atomic.Int64
-	ttftSumMs      atomic.Int64
-	ttftCount      atomic.Int64
-	outputTokens   atomic.Int64
-	generationMs   atomic.Int64
+	cacheInputTokens atomic.Int64
+	cacheReadTokens  atomic.Int64
+	requestCount     atomic.Int64
+	successCount     atomic.Int64
+	totalLatencyMs   atomic.Int64
+	ttftSumMs        atomic.Int64
+	ttftCount        atomic.Int64
+	outputTokens     atomic.Int64
+	generationMs     atomic.Int64
 }
 
 func (b *atomicBucket) add(sample Sample) {
 	b.requestCount.Add(1)
 	if sample.Success {
 		b.successCount.Add(1)
+		b.cacheInputTokens.Add(sample.Cache.CacheInputTokens)
+		b.cacheReadTokens.Add(sample.Cache.CacheReadTokens)
 	}
 	if sample.LatencyMs > 0 {
 		b.totalLatencyMs.Add(sample.LatencyMs)
@@ -149,6 +170,7 @@ func (b *atomicBucket) add(sample Sample) {
 
 func (b *atomicBucket) snapshot() counters {
 	return counters{
+		cache:          model.CacheUsage{CacheInputTokens: b.cacheInputTokens.Load(), CacheReadTokens: b.cacheReadTokens.Load()},
 		requestCount:   b.requestCount.Load(),
 		successCount:   b.successCount.Load(),
 		totalLatencyMs: b.totalLatencyMs.Load(),
@@ -161,6 +183,7 @@ func (b *atomicBucket) snapshot() counters {
 
 func (b *atomicBucket) drain() counters {
 	return counters{
+		cache:          model.CacheUsage{CacheInputTokens: b.cacheInputTokens.Swap(0), CacheReadTokens: b.cacheReadTokens.Swap(0)},
 		requestCount:   b.requestCount.Swap(0),
 		successCount:   b.successCount.Swap(0),
 		totalLatencyMs: b.totalLatencyMs.Swap(0),
@@ -172,6 +195,8 @@ func (b *atomicBucket) drain() counters {
 }
 
 func (b *atomicBucket) addCounters(c counters) {
+	b.cacheInputTokens.Add(c.cache.CacheInputTokens)
+	b.cacheReadTokens.Add(c.cache.CacheReadTokens)
 	if c.requestCount != 0 {
 		b.requestCount.Add(c.requestCount)
 	}

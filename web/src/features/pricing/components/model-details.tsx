@@ -23,6 +23,7 @@ import {
   CalendarClock,
   Code2,
   FileText,
+  Database,
   HeartPulse,
   Info,
   Layers,
@@ -58,6 +59,7 @@ import {
   formatUptimePct,
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
+import { formatCacheHitRate } from '@/lib/cache-hit-rate'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
@@ -216,7 +218,7 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
       : 0
 
   return (
-    <div className='bg-muted/20 grid overflow-hidden rounded-lg border sm:grid-cols-3 sm:divide-x'>
+    <div className='bg-muted/20 grid grid-cols-2 overflow-hidden rounded-lg border sm:grid-cols-4 sm:divide-x'>
       <OverviewMetric
         icon={Timer}
         label='TPS'
@@ -226,6 +228,12 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
         icon={Timer}
         label={t('Average latency')}
         value={formatLatency(avgLatency)}
+      />
+      <OverviewMetric
+        icon={Database}
+        label={t('Cache hit rate')}
+        value={formatCacheHitRate(metricsQuery.data?.data.cache_hit_rate)}
+        valueClassName='text-teal-700 dark:text-teal-300'
       />
       <OverviewMetric
         icon={HeartPulse}
@@ -239,11 +247,11 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
 
 function CatalogPillList(props: { items: string[] }) {
   return (
-    <div className='flex min-w-0 flex-wrap gap-1.5'>
+    <div className='flex min-w-0 flex-wrap content-center items-center gap-1.5'>
       {props.items.map((item) => (
         <span
           key={item}
-          className='bg-muted text-muted-foreground rounded-md px-2 py-1 text-xs font-medium'
+          className='bg-muted text-muted-foreground inline-flex min-h-6 max-w-full items-center rounded-md px-2 py-1 text-xs leading-4 font-medium wrap-anywhere'
         >
           {item}
         </span>
@@ -254,7 +262,7 @@ function CatalogPillList(props: { items: string[] }) {
 
 function CatalogTextValue(props: { children: React.ReactNode }) {
   return (
-    <span className='text-foreground min-w-0 truncate text-sm font-semibold'>
+    <span className='text-foreground min-w-0 text-sm font-semibold wrap-anywhere'>
       {props.children}
     </span>
   )
@@ -262,7 +270,7 @@ function CatalogTextValue(props: { children: React.ReactNode }) {
 
 function CatalogInfoCell(props: { label: string; children: React.ReactNode }) {
   return (
-    <div className='bg-card flex min-w-0 flex-col gap-1 px-3 py-2.5'>
+    <div className='bg-card flex min-w-0 flex-col justify-center gap-1 px-3 py-2.5 last:odd:col-span-full'>
       <span className='text-muted-foreground text-[10px] font-medium tracking-wider uppercase'>
         {props.label}
       </span>
@@ -276,7 +284,7 @@ function ModalityLabels(props: { items: string[] }) {
   if (props.items.length === 0) return null
 
   return (
-    <span className='inline-flex items-center gap-1 align-middle'>
+    <span className='inline-flex flex-wrap items-center gap-1 align-middle'>
       {props.items.map((item) => (
         <span key={item} className='font-medium'>
           {t(MODALITY_LABEL_KEYS[item] ?? item)}
@@ -362,23 +370,23 @@ function ModelBackendQuickStats(props: { model: PricingModel }) {
   if (stats.length === 0) return null
 
   return (
-    <div className='bg-muted/20 grid grid-cols-2 gap-px overflow-hidden rounded-lg border @md/details:grid-cols-3 @2xl/details:grid-cols-5'>
+    <div className='bg-border/60 flex flex-wrap gap-px overflow-hidden rounded-lg border'>
       {stats.map((stat) => {
         const Icon = stat.icon
         return (
           <div
             key={stat.key}
-            className='bg-background flex min-w-0 flex-col gap-0.5 px-3 py-2.5'
+            className='bg-card flex min-w-0 flex-[1_1_8rem] flex-col gap-0.5 px-3 py-2.5'
           >
             <span className='text-muted-foreground inline-flex min-w-0 items-center gap-1 text-[10px] font-medium tracking-wider uppercase'>
               <Icon className='size-3 shrink-0' />
               <span className='truncate'>{stat.label}</span>
             </span>
-            <span className='text-foreground truncate text-sm font-semibold tabular-nums'>
+            <span className='text-foreground text-sm font-semibold wrap-anywhere tabular-nums'>
               {stat.value}
             </span>
             {stat.hint && (
-              <span className='text-muted-foreground/60 truncate text-[10px]'>
+              <span className='text-muted-foreground/70 text-[11px]'>
                 {stat.hint}
               </span>
             )}
@@ -408,8 +416,8 @@ function ModelBackendSignalsSection(props: { model: PricingModel }) {
       <SectionTitle>
         {t('Capabilities')} / {t('Supported modalities')}
       </SectionTitle>
-      <div className='grid gap-3 rounded-xl border p-3 @2xl/details:grid-cols-[minmax(0,1.5fr)_minmax(260px,1fr)]'>
-        {capabilities.length > 0 ? (
+      <div className='flex flex-wrap items-center justify-between gap-x-5 gap-y-3 rounded-lg border p-3'>
+        {capabilities.length > 0 && (
           <CatalogPillList
             items={capabilities.map((capability) =>
               t(
@@ -418,14 +426,12 @@ function ModelBackendSignalsSection(props: { model: PricingModel }) {
               )
             )}
           />
-        ) : (
-          <div />
         )}
         {(inputModalities.length > 0 || outputModalities.length > 0) && (
-          <div className='grid gap-2 sm:grid-cols-2'>
+          <div className='flex flex-wrap items-center gap-x-5 gap-y-2'>
             {inputModalities.length > 0 && (
-              <div className='flex items-center justify-between gap-3 rounded-lg border px-3 py-2'>
-                <span className='text-muted-foreground text-xs font-medium'>
+              <div className='flex min-w-0 items-center gap-2'>
+                <span className='text-muted-foreground shrink-0 text-xs font-medium'>
                   {t('Input')}
                 </span>
                 <CatalogTextValue>
@@ -434,8 +440,8 @@ function ModelBackendSignalsSection(props: { model: PricingModel }) {
               </div>
             )}
             {outputModalities.length > 0 && (
-              <div className='flex items-center justify-between gap-3 rounded-lg border px-3 py-2'>
-                <span className='text-muted-foreground text-xs font-medium'>
+              <div className='flex min-w-0 items-center gap-2'>
+                <span className='text-muted-foreground shrink-0 text-xs font-medium'>
                   {t('Output')}
                 </span>
                 <CatalogTextValue>
@@ -509,7 +515,7 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
   return (
     <section>
       <SectionTitle>{t('Model')}</SectionTitle>
-      <div className='border-border/60 bg-border/60 grid grid-cols-1 gap-px overflow-hidden rounded-lg border sm:grid-cols-2'>
+      <div className='border-border/60 bg-border/60 grid grid-cols-1 gap-px overflow-hidden rounded-lg border @md/details:grid-cols-2'>
         {cells}
       </div>
     </section>
@@ -541,7 +547,7 @@ function ModelHeader(props: { model: PricingModel }) {
     <header className='pb-4'>
       <div className='flex items-center gap-2.5'>
         {modelIcon}
-        <h1 className='font-mono text-xl font-bold tracking-tight sm:text-2xl'>
+        <h1 className='min-w-0 font-mono text-xl font-bold tracking-tight wrap-anywhere sm:text-2xl'>
           {model.model_name}
         </h1>
         <CopyButton

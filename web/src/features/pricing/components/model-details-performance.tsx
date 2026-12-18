@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, HeartPulse, Timer } from 'lucide-react'
+import { AlertTriangle, Database, HeartPulse, Timer } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,6 +27,7 @@ import {
 } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { getPerfMetrics } from '@/features/performance-metrics/api'
+import { CacheRateTrend } from '@/features/performance-metrics/components/cache-rate-trend'
 import {
   formatLatency,
   formatThroughput,
@@ -34,9 +35,10 @@ import {
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
 import type { PerformanceGroup } from '@/features/performance-metrics/types'
+import { formatCacheHitRate } from '@/lib/cache-hit-rate'
 import { cn } from '@/lib/utils'
 
-import { type UptimeDayPoint } from '../lib/mock-stats'
+import type { UptimeDayPoint } from '../lib/mock-stats'
 import type { PricingModel } from '../types'
 import { LatencyTrendChart, UptimeTrendChart } from './model-details-charts'
 import { UptimeSparkline } from './model-details-uptime-sparkline'
@@ -78,6 +80,7 @@ type PerformanceRow = {
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
+  cache_hit_rate?: number | null
 }
 
 function toUptimePct(value: number): number {
@@ -97,7 +100,7 @@ function toLatencySeries(groups: PerformanceGroup[]) {
     }
   }
 
-  return Array.from(byTs.entries())
+  return [...byTs.entries()]
     .sort(([a], [b]) => a - b)
     .map(([ts, values]) => ({
       timestamp: new Date(ts * 1000).toISOString(),
@@ -121,7 +124,7 @@ function toUptimeSeries(groups: PerformanceGroup[]): UptimeDayPoint[] {
       byTs.set(point.ts, current)
     }
   }
-  return Array.from(byTs.entries())
+  return [...byTs.entries()]
     .sort(([a], [b]) => a - b)
     .map(([ts, value]) => {
       const uptime =
@@ -180,6 +183,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
         avg_latency_ms: group.avg_latency_ms,
         success_rate: group.success_rate,
         avg_tps: group.avg_tps,
+        cache_hit_rate: group.cache_hit_rate,
       })),
     [groups]
   )
@@ -221,7 +225,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
 
   return (
     <div className='flex flex-col gap-4'>
-      <div className='grid grid-cols-1 gap-2 sm:grid-cols-3'>
+      <div className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
         <StatCard
           icon={Timer}
           label='TPS'
@@ -232,6 +236,13 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           icon={Timer}
           label={t('Average latency')}
           value={formatLatency(avgLatency)}
+        />
+        <StatCard
+          icon={Database}
+          label={t('Cache hit rate')}
+          value={formatCacheHitRate(metricsQuery.data?.data.cache_hit_rate)}
+          valueClassName='text-teal-700 dark:text-teal-300'
+          hint={t('Cache reads / input tokens')}
         />
         <StatCard
           icon={HeartPulse}
@@ -252,10 +263,49 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
         <SectionHeader
           icon={HeartPulse}
           title={t('Per-group performance')}
-          description={t('Average latency, TTFT, TPS, and success rate')}
+          description={t(
+            'Average latency, TTFT, TPS, cache hit rate and success rate'
+          )}
         />
+        <div className='divide-y rounded-lg border @2xl/details:hidden'>
+          {performances.map((perf) => (
+            <div key={perf.group} className='space-y-3 p-3'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <GroupBadge group={perf.group} size='sm' />
+                <span className='inline-flex items-center gap-1.5 text-xs'>
+                  <span className='text-muted-foreground'>
+                    {t('Success rate')}
+                  </span>
+                  <span
+                    className={cn(
+                      'font-mono',
+                      getSuccessRateTextClass(perf.success_rate)
+                    )}
+                  >
+                    {formatUptimePct(perf.success_rate)}
+                  </span>
+                </span>
+              </div>
+              <dl className='grid grid-cols-[repeat(auto-fit,minmax(4rem,1fr))] gap-2 text-xs'>
+                {[
+                  ['TPS', formatThroughput(perf.avg_tps)],
+                  ['TTFT', formatLatency(perf.avg_ttft_ms)],
+                  [t('Latency short'), formatLatency(perf.avg_latency_ms)],
+                  [t('Cache rate'), formatCacheHitRate(perf.cache_hit_rate)],
+                ].map(([label, value]) => (
+                  <div key={label} className='min-w-0'>
+                    <dt className='text-muted-foreground'>{label}</dt>
+                    <dd className='mt-1 font-mono font-medium tabular-nums'>
+                      {value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          ))}
+        </div>
         <StaticDataTable
-          className='rounded-lg'
+          className='hidden rounded-lg @2xl/details:block'
           tableClassName='text-sm'
           headerRowClassName={tableStyles.compactHeaderRow}
           data={performances}
@@ -290,6 +340,13 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
               cell: (perf) => formatLatency(perf.avg_latency_ms),
             },
             {
+              id: 'cache',
+              header: t('Cache hit rate'),
+              className: tableStyles.compactHeaderCellRight,
+              cellClassName: tableStyles.compactNumericCell,
+              cell: (perf) => formatCacheHitRate(perf.cache_hit_rate),
+            },
+            {
               id: 'success',
               header: t('Success rate'),
               className: cn(tableStyles.compactHeaderCell, 'min-w-[180px]'),
@@ -303,6 +360,14 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
             },
           ]}
         />
+      </section>
+
+      <section>
+        <SectionHeader
+          icon={Database}
+          title={t('Cache hit rate trend (last 24h)')}
+        />
+        <CacheRateTrend series={metricsQuery.data?.data.cache_series ?? []} />
       </section>
 
       <section>

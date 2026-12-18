@@ -26,6 +26,8 @@ import {
 } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
+import type { PerfModelSummary } from '@/features/performance-metrics/types'
+import { formatCacheHitRate } from '@/lib/cache-hit-rate'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
 import { DEFAULT_TOKEN_UNIT } from '../constants'
@@ -50,6 +52,7 @@ import { DynamicUnitPrice, ModelMultiplier } from './model-multiplier'
 // ----------------------------------------------------------------------------
 
 export interface PricingColumnsOptions {
+  perfMap?: ReadonlyMap<string, PerfModelSummary>
   tokenUnit?: TokenUnit
   priceRate?: number
   usdExchangeRate?: number
@@ -261,6 +264,22 @@ export function usePricingColumns(
       enableSorting: false,
     },
 
+    {
+      id: 'cache_hit_rate',
+      header: t('Cache hit rate'),
+      cell: ({ row }) => (
+        <span
+          className='font-mono text-xs font-medium text-teal-700 dark:text-teal-300'
+          title={t('Cache hit rate (last 24h)')}
+        >
+          {formatCacheHitRate(
+            options.perfMap?.get(row.original.model_name)?.cache_hit_rate
+          )}
+        </span>
+      ),
+      size: 112,
+      enableSorting: false,
+    },
     // Cached price column (Vercel AI Gateway style)
     {
       id: 'cached_price',

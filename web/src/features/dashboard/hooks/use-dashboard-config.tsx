@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  Database,
   Hash,
   Coins,
   Layers,
@@ -38,7 +39,10 @@ interface StatCardConfig {
   description: string
   icon: LucideIcon
   iconTone: IconBadgeTone
-  getValue: (stat: Record<string, number>, days?: number) => number
+  getValue: (
+    stat: Record<string, number | null>,
+    days?: number
+  ) => number | null
 }
 
 export function useModelStatCardsConfig(): StatCardConfig[] {
@@ -68,6 +72,14 @@ export function useModelStatCardsConfig(): StatCardConfig[] {
       icon: Layers,
       iconTone: 'chart-4',
       getValue: (stat) => stat?.tpm ?? 0,
+    },
+    {
+      key: 'cache',
+      title: t('Cache hit rate'),
+      description: t('Cache reads / input tokens'),
+      icon: Database,
+      iconTone: 'chart-3',
+      getValue: (stat) => stat.cacheRate ?? null,
     },
     {
       key: 'avgRpm',

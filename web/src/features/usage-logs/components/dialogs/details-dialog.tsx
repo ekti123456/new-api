@@ -45,12 +45,14 @@ import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Label } from '@/components/ui/label'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { formatCacheHitRate } from '@/lib/cache-hit-rate'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { getLogIPLocation, type LogIPLocation } from '../../api'
 import type { UsageLog } from '../../data/schema'
+import { logCacheUsage } from '../../lib/cache-usage'
 import { getReportedFirstResponse } from '../../lib/first-response-timing'
 import {
   parseLogOther,
@@ -415,11 +417,16 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
 
   const promptTokens = log.prompt_tokens || 0
   const completionTokens = log.completion_tokens || 0
-  const cacheRead = other.cache_tokens || 0
-  const cacheWrite = other.cache_creation_tokens || 0
+  const {
+    read: cacheRead,
+    write: cacheWrite,
+    input,
+    rate,
+  } = logCacheUsage(promptTokens, other)
   const cacheWrite5m = other.cache_creation_tokens_5m || 0
   const cacheWrite1h = other.cache_creation_tokens_1h || 0
-  const hasTokens = promptTokens > 0 || completionTokens > 0
+  const hasTokens =
+    promptTokens > 0 || completionTokens > 0 || cacheRead > 0 || cacheWrite > 0
 
   if (!hasTokens) return null
 
@@ -431,10 +438,19 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
     value: completionTokens.toLocaleString(),
   })
 
-  if (cacheRead > 0) {
+  if (cacheRead > 0 || rate !== null) {
     rows.push({
       label: t('Cache Read'),
       value: cacheRead.toLocaleString(),
+    })
+  }
+
+  if (rate !== null) {
+    rows.push({
+      label: t('Cache hit rate'),
+      value: `${formatCacheHitRate(
+        rate
+      )} · ${cacheRead.toLocaleString()} / ${input.toLocaleString()}`,
     })
   }
 
@@ -1190,8 +1206,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Token breakdown (for consume/error types with token data) */}
-        {isDisplayableType(props.log.type) && other && (
-          <TokenBreakdown log={props.log} other={other} />
+        {isDisplayableType(props.log.type) && (
+          <TokenBreakdown log={props.log} other={other ?? {}} />
         )}
 
         {/* Billing breakdown (consume type) */}

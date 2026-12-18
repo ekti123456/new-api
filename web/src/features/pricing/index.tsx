@@ -34,6 +34,7 @@ import {
 } from './components'
 import { EXCLUDED_GROUPS, VIEW_MODES } from './constants'
 import { useFilters } from './hooks/use-filters'
+import { useModelPerformance } from './hooks/use-model-performance'
 import { usePricingData } from './hooks/use-pricing-data'
 
 export function Pricing() {
@@ -53,6 +54,7 @@ export function Pricing() {
     priceRate,
     usdExchangeRate,
   } = usePricingData()
+  const perfMap = useModelPerformance()
 
   const {
     searchInput,
@@ -125,6 +127,7 @@ export function Pricing() {
       return (
         <ModelCardGrid
           models={filteredModels}
+          perfMap={perfMap}
           onModelClick={handleModelClick}
           priceRate={priceRate}
           usdExchangeRate={usdExchangeRate}
@@ -138,6 +141,7 @@ export function Pricing() {
     return (
       <PricingTable
         models={filteredModels}
+        perfMap={perfMap}
         priceRate={priceRate}
         usdExchangeRate={usdExchangeRate}
         tokenUnit={tokenUnit}

@@ -29,10 +29,12 @@ import {
   MODEL_ANALYTICS_CHART_OPTIONS,
 } from '@/features/dashboard/constants'
 import { processChartData } from '@/features/dashboard/lib'
+import { dashboardCacheSeries } from '@/features/dashboard/lib/stats'
 import type {
   ModelAnalyticsChartTab,
   QuotaDataItem,
 } from '@/features/dashboard/types'
+import { CacheRateTrend } from '@/features/performance-metrics/components/cache-rate-trend'
 import { useThemeRadiusPx } from '@/lib/theme-radius'
 import type { TimeGranularity } from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
@@ -43,7 +45,10 @@ let themeManagerPromise: Promise<
 
 type ChartSpecKey = 'spec_model_line' | 'spec_pie' | 'spec_rank_bar'
 
-const CHART_SPEC_KEYS: Record<ModelAnalyticsChartTab, ChartSpecKey> = {
+const CHART_SPEC_KEYS: Record<
+  Exclude<ModelAnalyticsChartTab, 'cache'>,
+  ChartSpecKey
+> = {
   trend: 'spec_model_line',
   proportion: 'spec_pie',
   top: 'spec_rank_bar',
@@ -107,7 +112,15 @@ export function ModelCharts(props: ModelChartsProps) {
     [props.data, props.loading, timeGranularity, t, chartRadius]
   )
 
-  const spec = chartData[CHART_SPEC_KEYS[activeTab]]
+  const cacheSeries = useMemo(
+    () =>
+      activeTab === 'cache' && !props.loading
+        ? dashboardCacheSeries(props.data, timeGranularity)
+        : [],
+    [props.data, props.loading, timeGranularity, activeTab]
+  )
+  const spec =
+    activeTab === 'cache' ? null : chartData[CHART_SPEC_KEYS[activeTab]]
   const specType = typeof spec?.type === 'string' ? spec.type : activeTab
   const chartKey = [
     activeTab,
@@ -152,6 +165,13 @@ export function ModelCharts(props: ModelChartsProps) {
       </div>
 
       <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
+        {activeTab === 'cache' && !props.loading && (
+          <CacheRateTrend
+            series={cacheSeries}
+            granularity={timeGranularity}
+            className='h-full'
+          />
+        )}
         {themeReady && spec && (
           <VChart
             key={chartKey}

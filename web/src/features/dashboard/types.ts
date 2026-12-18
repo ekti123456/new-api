@@ -29,6 +29,8 @@ export interface QuotaDataItem {
   model_name?: string
   created_at: number
   token_used?: number
+  cache_read_tokens?: number
+  cache_input_tokens?: number
   count?: number
   quota?: number
 }
@@ -318,7 +320,7 @@ export interface DashboardFilters {
 
 export type ConsumptionDistributionChartType = 'bar' | 'area'
 
-export type ModelAnalyticsChartTab = 'trend' | 'proportion' | 'top'
+export type ModelAnalyticsChartTab = 'trend' | 'proportion' | 'top' | 'cache'
 
 export interface DashboardChartPreferences {
   consumptionDistributionChart: ConsumptionDistributionChartType

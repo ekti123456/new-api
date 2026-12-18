@@ -247,7 +247,10 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
-	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+	if relayInfo.EmptyUpstreamResponse || common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
+		other["cache_usage_unavailable"] = true
+	}
+	cache := model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.InputTokens,
 		CompletionTokens: usage.OutputTokens,
@@ -261,6 +264,10 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
+	if cache.CacheInputTokens > 0 {
+		sample := perfmetrics.Sample{Success: true, OutputTokens: int64(usage.OutputTokens), Cache: cache}
+		gopool.Go(func() { perfmetrics.RecordRelayUsage(relayInfo, sample) })
+	}
 }
 
 func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData) int {
@@ -378,7 +385,11 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
-	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), usage)
+	if relayInfo.EmptyUpstreamResponse {
+		other["cache_usage_unavailable"] = true
+	}
+	cache := model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,
@@ -395,7 +406,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	userMetricIdentity := perfmetrics.CaptureUserMetricIdentity(ctx, relayInfo)
 	observeAndNotifyUserErrorRateLock(relayInfo, userMetricIdentity)
 	gopool.Go(func() {
-		perfmetrics.RecordRelaySample(relayInfo, true, int64(usage.CompletionTokens), userMetricIdentity)
+		perfmetrics.RecordRelayUsage(relayInfo, perfmetrics.Sample{Success: true, OutputTokens: int64(usage.CompletionTokens), User: userMetricIdentity, Cache: cache})
 	})
 }
 

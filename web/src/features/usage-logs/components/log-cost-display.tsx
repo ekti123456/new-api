@@ -38,12 +38,6 @@ interface LogCostDisplayProps {
   other: LogOtherData | null
 }
 
-function splitQuotaDisplay(value: string): { prefix: string; amount: string } {
-  const match = value.match(/^([^0-9+\-.,\s]+)(.+)$/)
-  if (!match) return { prefix: '', amount: value }
-  return { prefix: match[1], amount: match[2] }
-}
-
 function ToolSurchargeMarker() {
   const { t } = useTranslation()
   const label = t('Includes tool-call surcharge')
@@ -80,14 +74,9 @@ function ToolSurchargeMarker() {
 }
 
 function QuotaBadge(props: { quota: number }) {
-  const quotaDisplay = splitQuotaDisplay(formatLogQuota(props.quota))
-
   return (
-    <span className='border-border/80 bg-muted/60 inline-flex h-6 w-fit items-center rounded-md border px-2 [font-family:var(--font-body)] text-sm leading-none font-semibold tabular-nums'>
-      {quotaDisplay.prefix ? (
-        <span className='mr-1'>{quotaDisplay.prefix}</span>
-      ) : null}
-      <span>{quotaDisplay.amount}</span>
+    <span className='border-border/80 bg-muted/60 inline-flex h-6 w-fit shrink-0 items-center rounded-md border px-2 [font-family:var(--font-body)] text-sm leading-none font-semibold whitespace-nowrap tabular-nums'>
+      {formatLogQuota(props.quota)}
     </span>
   )
 }
@@ -129,7 +118,7 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
         <div className='flex flex-col items-start gap-0.5'>
           <Badge variant='warning'>{t('Pending review')}</Badge>
           {props.quota > 0 && (
-            <div className='inline-flex items-center gap-1'>
+            <div className='inline-flex max-w-full flex-wrap items-center gap-1'>
               <QuotaBadge quota={props.quota} />
               {showToolSurcharge && <ToolSurchargeMarker />}
             </div>
@@ -149,7 +138,7 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
 
   return (
     <TooltipProvider>
-      <div className='inline-flex items-center gap-1'>
+      <div className='inline-flex max-w-full flex-wrap items-center gap-1'>
         {isSubscription ? (
           <SubscriptionBadge quota={props.quota} />
         ) : (

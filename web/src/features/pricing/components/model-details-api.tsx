@@ -109,7 +109,7 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
       `curl ${url} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${bodyJson.replace(/\n/g, '\n     ')}'`,
+      `  -d '${bodyJson.replaceAll('\n', '\n     ')}'`,
     ].join('\n')
   }
 
@@ -177,7 +177,7 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
       `  -H "x-api-key: $${ctx.apiKeyEnv}" \\`,
       `  -H "anthropic-version: 2023-06-01" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${body.replace(/\n/g, '\n     ')}'`,
+      `  -d '${body.replaceAll('\n', '\n     ')}'`,
     ].join('\n')
   }
   if (lang === 'python') {
@@ -249,7 +249,7 @@ function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
     return [
       `curl '${url}' \\`,
       `  -H 'Content-Type: application/json' \\`,
-      `  -d '${body.replace(/\n/g, '\n     ')}'`,
+      `  -d '${body.replaceAll('\n', '\n     ')}'`,
     ].join('\n')
   }
   if (lang === 'python') {
@@ -299,7 +299,7 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
       `curl ${url} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${body.replace(/\n/g, '\n     ')}'`,
+      `  -d '${body.replaceAll('\n', '\n     ')}'`,
     ].join('\n')
   }
   if (lang === 'python') {
@@ -365,7 +365,7 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
       `curl ${url} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${body.replace(/\n/g, '\n     ')}'`,
+      `  -d '${body.replaceAll('\n', '\n     ')}'`,
     ].join('\n')
   }
   if (lang === 'python') {
@@ -430,8 +430,9 @@ function buildSample(
 ): string {
   if (endpointType === 'anthropic') return buildAnthropicSample(lang, ctx)
   if (endpointType === 'gemini') return buildGeminiSample(lang, ctx)
-  if (endpointType === 'embeddings' || endpointType === 'jina-rerank')
+  if (endpointType === 'embeddings' || endpointType === 'jina-rerank') {
     return buildEmbeddingSample(lang, ctx)
+  }
   if (endpointType === 'image-generation') return buildImageSample(lang, ctx)
   return buildChatSample(lang, ctx)
 }
@@ -564,8 +565,33 @@ function SupportedParametersSection(props: { model: PricingModel }) {
   return (
     <section>
       <SectionTitle icon={Sigma}>{t('Supported parameters')}</SectionTitle>
+      <div className='divide-y rounded-lg border @xl/details:hidden'>
+        {params.map((param) => (
+          <div key={param.name} className='space-y-1.5 p-3'>
+            <div className='flex flex-wrap items-center gap-2'>
+              <code className='font-mono text-sm font-medium wrap-anywhere'>
+                {param.name}
+              </code>
+              <Badge variant='secondary' className='font-mono'>
+                {param.type}
+              </Badge>
+              {param.required && (
+                <Badge variant='outline'>{t('required')}</Badge>
+              )}
+            </div>
+            <p className='text-muted-foreground text-xs leading-5'>
+              {t(param.descriptionKey)}
+            </p>
+            {param.defaultValue !== undefined ||
+            param.range ||
+            param.enumValues?.length ? (
+              <ParamRangeCell param={param} />
+            ) : null}
+          </div>
+        ))}
+      </div>
       <StaticDataTable
-        className={tableStyles.sectionContainer}
+        className={`${tableStyles.sectionContainer} hidden @xl/details:block`}
         headerRowClassName={tableStyles.mutedHeaderRow}
         data={params}
         getRowKey={(param) => param.name}
@@ -575,7 +601,7 @@ function SupportedParametersSection(props: { model: PricingModel }) {
             id: 'parameter',
             header: t('Parameter'),
             className: 'h-9 w-44',
-            cellClassName: tableStyles.topCell,
+            cellClassName: 'py-2 align-middle',
             cell: (p) => (
               <div className='flex items-center gap-1.5'>
                 <code className='font-mono text-sm font-medium'>{p.name}</code>
@@ -594,7 +620,7 @@ function SupportedParametersSection(props: { model: PricingModel }) {
             id: 'type',
             header: t('Type'),
             className: 'h-9 w-24',
-            cellClassName: tableStyles.topCell,
+            cellClassName: 'py-2 align-middle',
             cell: (p) => (
               <Badge
                 variant='secondary'
@@ -608,14 +634,15 @@ function SupportedParametersSection(props: { model: PricingModel }) {
             id: 'range',
             header: t('Default / range'),
             className: 'h-9 w-32',
-            cellClassName: tableStyles.topCell,
+            cellClassName: 'py-2 align-middle',
             cell: (p) => <ParamRangeCell param={p} />,
           },
           {
             id: 'description',
             header: t('Description'),
             className: 'h-9',
-            cellClassName: tableStyles.topMutedCell,
+            cellClassName:
+              'text-muted-foreground py-2 align-middle whitespace-normal',
             cell: (p) => t(p.descriptionKey),
           },
         ]}

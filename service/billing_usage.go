@@ -71,7 +71,13 @@ func appendUsageBillingPathForLog(other map[string]interface{}, isLocalCountToke
 		adminInfo["usage_billing_path"] = usageBillingPathPendingReview
 		return
 	}
-	adminInfo["usage_billing_path"] = usageBillingPathForLog(isLocalCountTokens, usage)
+	path := usageBillingPathForLog(isLocalCountTokens, usage)
+	adminInfo["usage_billing_path"] = path
+	// A local fallback can be present even when the upstream measurement won.
+	// Keep availability visible in self logs, where admin_info is stripped.
+	if usage == nil || path == usageBillingPathLocal || (usage.BillingUsage != nil && usage.BillingUsage.Estimated) {
+		other["cache_usage_unavailable"] = true
+	}
 }
 
 func usageFromBillingUsage(usage *dto.Usage) (*dto.Usage, bool) {

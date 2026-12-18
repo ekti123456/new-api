@@ -55,6 +55,7 @@ func flushCompletedBuckets() {
 			TotalLatencyMs: drained.totalLatencyMs,
 			TtftSumMs:      drained.ttftSumMs,
 			TtftCount:      drained.ttftCount,
+			CacheUsage:     drained.cache,
 			OutputTokens:   drained.outputTokens,
 			GenerationMs:   drained.generationMs,
 		})
@@ -87,6 +88,7 @@ func cleanupExpiredMetrics(retentionDays int) {
 
 func redisCounters(values map[string]string) counters {
 	return counters{
+		cache:          model.CacheUsage{CacheInputTokens: parseRedisInt(values["cache_in"]), CacheReadTokens: parseRedisInt(values["cache_read"])},
 		requestCount:   parseRedisInt(values["req"]),
 		successCount:   parseRedisInt(values["ok"]),
 		totalLatencyMs: parseRedisInt(values["lat"]),

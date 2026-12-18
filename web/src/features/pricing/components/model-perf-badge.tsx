@@ -20,12 +20,14 @@ import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { getSuccessRateDotClass } from '@/features/performance-metrics/lib/format'
+import { formatCacheHitRate } from '@/lib/cache-hit-rate'
 import { cn } from '@/lib/utils'
 
 export type ModelPerfBadgeData = {
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
+  cache_hit_rate?: number | null
   recent_success_rates?: number[]
 }
 
@@ -66,6 +68,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
     []
   const statusRates =
     recentRates.length > 0 ? recentRates.slice(-3) : [success_rate]
+  const statusSlots = ['oldest', 'previous', 'latest']
   const statusBars = [
     ...Array(Math.max(0, 3 - statusRates.length)).fill(null),
     ...statusRates,
@@ -74,47 +77,53 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
   return (
     <div
       className={cn(
-        'hidden w-[132px] grid-cols-[38px_48px_30px] gap-x-2 text-right tabular-nums min-[460px]:grid',
+        'flex items-start justify-between gap-2 tabular-nums',
         props.className
       )}
     >
       <div title={t('Average latency')} className='min-w-0'>
-        <div className='text-muted-foreground/55 text-[10px] leading-4'>
+        <div className='text-muted-foreground truncate text-xs leading-4'>
           {t('Latency short')}
         </div>
-        <div className='text-muted-foreground/80 font-mono text-xs leading-4 whitespace-nowrap'>
+        <div className='text-foreground mt-1 font-mono text-sm leading-5 font-medium whitespace-nowrap'>
           {formatCompactLatency(avg_latency_ms)}
         </div>
       </div>
       <div title={t('Throughput')} className='min-w-0'>
-        <div className='text-muted-foreground/55 truncate text-[10px] leading-4'>
+        <div className='text-muted-foreground truncate text-xs leading-4'>
           {t('Throughput short')}
         </div>
-        <div className='text-muted-foreground/80 font-mono text-xs leading-4 whitespace-nowrap'>
+        <div className='text-foreground mt-1 font-mono text-sm leading-5 font-medium whitespace-nowrap'>
           {formatCompactThroughput(avg_tps)}
+        </div>
+      </div>
+      <div title={t('Cache hit rate (last 24h)')} className='min-w-0'>
+        <div className='text-muted-foreground truncate text-xs leading-4'>
+          {t('Cache rate')}
+        </div>
+        <div className='mt-1 font-mono text-sm leading-5 font-semibold whitespace-nowrap text-teal-700 dark:text-teal-300'>
+          {formatCacheHitRate(props.perf.cache_hit_rate)}
         </div>
       </div>
       <div
         title={`${t('Success rate')}: ${success_rate.toFixed(1)}%`}
         className='min-w-0'
       >
-        <div className='text-muted-foreground/55 truncate text-[10px] leading-4'>
+        <div className='text-muted-foreground truncate text-xs leading-4'>
           {t('Status short')}
         </div>
-        <div className='flex h-4 items-center justify-end gap-0.5'>
+        <div className='mt-1 flex h-5 items-center justify-center gap-0.5'>
           {statusBars.map((rate, index) => (
             <span
-              key={`${index}-${rate ?? 'empty'}`}
+              key={statusSlots[index]}
               className={cn(
                 'w-1 rounded-full',
                 index === 0 && 'h-2',
                 index === 1 && 'h-2.5',
                 index === 2 && 'h-3',
-                rate == null
-                  ? index === 0
-                    ? 'bg-muted-foreground/10'
-                    : 'bg-muted-foreground/15'
-                  : getSuccessRateDotClass(rate)
+                rate == null && index === 0 && 'bg-muted-foreground/10',
+                rate == null && index !== 0 && 'bg-muted-foreground/15',
+                rate != null && getSuccessRateDotClass(rate)
               )}
             />
           ))}

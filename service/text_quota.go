@@ -506,6 +506,15 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if relayInfo.UsagePendingReview {
 		other["usage_pending_review"] = true
 	}
+	if relayInfo.EmptyUpstreamResponse {
+		other["cache_usage_unavailable"] = true
+	}
+	if isLegacyClaudeDerivedOpenAIUsage(relayInfo, billingUsage) {
+		other["usage_semantic"] = "anthropic"
+	} else if other["claude"] == true {
+		// The upstream wire format can differ from the billing snapshot.
+		other["usage_semantic"] = summary.UsageSemantic
+	}
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	if adminRejectReason != "" {
 		other["reject_reason"] = adminRejectReason
@@ -553,7 +562,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	attachQuotaSaturation(ctx, relayInfo, other)
 
-	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+	cache := model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     summary.PromptTokens,
 		CompletionTokens: summary.CompletionTokens,
@@ -570,6 +579,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	userMetricIdentity := perfmetrics.CaptureUserMetricIdentity(ctx, relayInfo)
 	observeAndNotifyUserErrorRateLock(relayInfo, userMetricIdentity)
 	gopool.Go(func() {
-		perfmetrics.RecordRelaySample(relayInfo, true, int64(summary.CompletionTokens), userMetricIdentity)
+		perfmetrics.RecordRelayUsage(relayInfo, perfmetrics.Sample{Success: true, OutputTokens: int64(summary.CompletionTokens), User: userMetricIdentity, Cache: cache})
 	})
 }

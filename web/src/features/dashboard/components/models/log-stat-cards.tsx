@@ -33,9 +33,9 @@ import type {
   DashboardFilters,
 } from '@/features/dashboard/types'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatCacheHitRate } from '@/lib/cache-hit-rate'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { computeTimeRange } from '@/lib/time'
-import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 interface LogStatCardsProps {
@@ -63,11 +63,9 @@ export function LogStatCards(props: LogStatCardsProps) {
   const statCardsConfig = useModelStatCardsConfig()
   const user = useAuthStore((state) => state.auth.user)
   const isAdmin = !!(user?.role && user.role >= 10)
-  const [stats, setStats] = useState<{
-    totalQuota: number
-    totalCount: number
-    totalTokens: number
-  } | null>(null)
+  const [stats, setStats] = useState<ReturnType<
+    typeof calculateDashboardStats
+  > | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
 
@@ -113,24 +111,34 @@ export function LogStatCards(props: LogStatCardsProps) {
     return () => {
       abortController.abort()
     }
-  }, [filters, isAdmin, onDataUpdate])
+  }, [filters, isAdmin, user?.id, onDataUpdate])
 
   const adaptedStats = {
     rpm: stats?.totalCount ?? 0,
     quota: stats?.totalQuota ?? 0,
     tpm: stats?.totalTokens ?? 0,
+    cacheRate: stats?.cacheHitRate ?? null,
   }
 
   const items = statCardsConfig.map((config) => {
     const rawValue = config.getValue(adaptedStats, timeRangeMinutes)
     const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-    const formatted =
-      config.key === 'quota'
-        ? {
-            displayValue: formatQuota(rawValue),
-            fullValue: formatQuota(rawValue),
-          }
-        : formatStatNumber(rawValue, locale)
+    let formatted
+    if (config.key === 'cache') {
+      const displayValue = formatCacheHitRate(rawValue)
+      const fullValue =
+        stats && stats.cacheHitRate !== null
+          ? `${displayValue} · ${stats.cacheRead.toLocaleString(
+              locale
+            )} / ${stats.cacheInput.toLocaleString(locale)}`
+          : displayValue
+      formatted = { displayValue, fullValue }
+    } else if (config.key === 'quota') {
+      const value = formatQuota(rawValue ?? 0)
+      formatted = { displayValue: value, fullValue: value }
+    } else {
+      formatted = formatStatNumber(rawValue ?? 0, locale)
+    }
 
     return {
       title: config.title,
@@ -144,8 +152,8 @@ export function LogStatCards(props: LogStatCardsProps) {
 
   return (
     <div className='overflow-hidden rounded-lg border'>
-      <div className='divide-border/60 grid min-w-0 grid-cols-2 divide-x sm:grid-cols-3 lg:grid-cols-5'>
-        {items.map((it, idx) => {
+      <div className='divide-border/60 grid min-w-0 grid-cols-2 divide-x sm:grid-cols-3 xl:grid-cols-6'>
+        {items.map((it) => {
           const Icon = it.icon
           let valueContent
           if (loading) {
@@ -185,12 +193,7 @@ export function LogStatCards(props: LogStatCardsProps) {
           return (
             <div
               key={it.title}
-              className={cn(
-                'min-w-0 px-2.5 py-1.5 sm:px-5 sm:py-4',
-                idx === items.length - 1 &&
-                  items.length % 2 !== 0 &&
-                  'col-span-2 sm:col-span-1'
-              )}
+              className='min-w-0 px-2.5 py-1.5 sm:px-4 sm:py-4'
             >
               <div className='flex min-w-0 items-center gap-1.5 sm:gap-2'>
                 <IconBadge

@@ -59,6 +59,7 @@ import {
 import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
+import { CacheRate, LogTokenCounts } from '../log-token-counts'
 import { ModelBadge } from '../model-badge'
 import { RequestTypeBadge } from '../request-type-badge'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
@@ -313,17 +314,17 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
             <div className='flex min-w-0 flex-col gap-0.5'>
               <div
                 title={formatted}
-                className='flex min-w-0 flex-col gap-0.5 min-[641px]:max-xl:flex-row min-[641px]:max-xl:flex-wrap min-[641px]:max-xl:items-center min-[641px]:max-xl:gap-x-2'
+                className='flex min-w-0 flex-col gap-0.5 min-[641px]:max-[1408px]:flex-row min-[641px]:max-[1408px]:flex-wrap min-[641px]:max-[1408px]:items-center min-[641px]:max-[1408px]:gap-x-2'
               >
-                <span className='truncate font-mono text-xs tabular-nums min-[641px]:max-xl:hidden'>
+                <span className='truncate font-mono text-xs tabular-nums min-[641px]:max-[1408px]:hidden'>
                   {formatted}
                 </span>
-                <span className='text-muted-foreground hidden font-mono tabular-nums min-[641px]:max-xl:block'>
+                <span className='text-muted-foreground hidden font-mono tabular-nums min-[641px]:max-[1408px]:block'>
                   {date.slice(-5)}
                 </span>
                 {badge}
               </div>
-              <span className='hidden font-mono tabular-nums min-[641px]:max-xl:block'>
+              <span className='hidden font-mono tabular-nums min-[641px]:max-[1408px]:block'>
                 {clock}
               </span>
             </div>
@@ -593,7 +594,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                   className='border-border/60 bg-muted/30 text-foreground h-6 max-w-full gap-1.5 overflow-hidden rounded-md border px-2 py-0.5 [font-family:var(--font-body)]'
                 />
               </TooltipTrigger>
-              {sensitiveVisible && tokenName.length > 16 && (
+              {sensitiveVisible && (
                 <TooltipContent side='top' className='max-w-xs break-all'>
                   {tokenName}
                 </TooltipContent>
@@ -700,49 +701,18 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         const log = row.original
         if (!isDisplayableLogType(log.type)) return null
 
-        const other = parseLogOther(log.other)
-
-        const promptTokens = log.prompt_tokens || 0
-        const completionTokens = log.completion_tokens || 0
-        if (promptTokens === 0 && completionTokens === 0) {
-          return <span className='text-muted-foreground text-xs'>-</span>
-        }
-
-        const cacheReadTokens = other?.cache_tokens || 0
-        const cacheWrite5m = other?.cache_creation_tokens_5m || 0
-        const cacheWrite1h = other?.cache_creation_tokens_1h || 0
-        const hasSplitCache = cacheWrite5m > 0 || cacheWrite1h > 0
-        const cacheWriteTokens = hasSplitCache
-          ? cacheWrite5m + cacheWrite1h
-          : other?.cache_creation_tokens || 0
-
-        return (
-          <div className='flex flex-col gap-0.5'>
-            <span className='font-mono text-xs font-medium tabular-nums'>
-              <span className='whitespace-nowrap'>
-                {promptTokens.toLocaleString()} /
-              </span>{' '}
-              <span className='whitespace-nowrap'>
-                {completionTokens.toLocaleString()}
-              </span>
-            </span>
-            {(cacheReadTokens > 0 || cacheWriteTokens > 0) && (
-              <div className='flex items-center gap-1 text-[11px]'>
-                {cacheReadTokens > 0 && (
-                  <span className='text-muted-foreground/60'>
-                    {t('Cache')}↓ {cacheReadTokens.toLocaleString()}
-                  </span>
-                )}
-                {cacheWriteTokens > 0 && (
-                  <span className='text-muted-foreground/60'>
-                    ↑ {cacheWriteTokens.toLocaleString()}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-        )
+        return <LogTokenCounts log={log} />
       },
+    },
+    {
+      id: 'cache_hit_rate',
+      header: t('Cache rate'),
+      meta: { label: t('Cache rate') },
+      size: 86,
+      cell: ({ row }) =>
+        isDisplayableLogType(row.original.type) ? (
+          <CacheRate log={row.original} />
+        ) : null,
     },
     {
       accessorKey: 'quota',
@@ -834,7 +804,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
           <>
             <button
               type='button'
-              className='group flex max-w-[200px] items-center gap-1 text-left text-xs'
+              className='group flex max-w-[200px] items-center gap-1 text-left text-xs xl:max-[1408px]:max-w-[100px]'
               onClick={() => setDialogOpen(true)}
               title={t('Click to view full details')}
             >

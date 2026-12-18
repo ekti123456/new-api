@@ -27,10 +27,14 @@ func Init() {
 }
 
 func RecordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens int64, user *UserMetricIdentity) {
+	RecordRelayUsage(info, Sample{Success: success, OutputTokens: outputTokens, User: user})
+}
+
+func RecordRelayUsage(info *relaycommon.RelayInfo, sample Sample) {
 	if info == nil || info.ExcludeFromPerformanceMetrics {
 		return
 	}
-	if !success && info.LastError != nil && model.IsSessionWindowCapacityError(info.LastError.StatusCode, string(info.LastError.GetErrorCode())) {
+	if !sample.Success && info.LastError != nil && model.IsSessionWindowCapacityError(info.LastError.StatusCode, string(info.LastError.GetErrorCode())) {
 		return
 	}
 	now := time.Now()
@@ -47,18 +51,14 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens i
 	if generationMs <= 0 {
 		generationMs = latencyMs
 	}
-	Record(Sample{
-		Model:        info.OriginModelName,
-		Group:        info.UsingGroup,
-		LatencyMs:    latencyMs,
-		TtftMs:       ttftMs,
-		HasTtft:      hasTtft,
-		Success:      success,
-		UserError:    !IsRelaySampleSuccess(info),
-		OutputTokens: outputTokens,
-		GenerationMs: generationMs,
-		User:         user,
-	})
+	sample.Model = info.OriginModelName
+	sample.Group = info.UsingGroup
+	sample.LatencyMs = latencyMs
+	sample.TtftMs = ttftMs
+	sample.HasTtft = hasTtft
+	sample.UserError = !IsRelaySampleSuccess(info)
+	sample.GenerationMs = generationMs
+	Record(sample)
 }
 
 func Record(sample Sample) {
@@ -110,6 +110,7 @@ func Query(params QueryParams) (QueryResult, error) {
 			totalLatencyMs: row.TotalLatencyMs,
 			ttftSumMs:      row.TtftSumMs,
 			ttftCount:      row.TtftCount,
+			cache:          row.CacheUsage,
 			outputTokens:   row.OutputTokens,
 			generationMs:   row.GenerationMs,
 		})
@@ -153,6 +154,7 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 			requestCount:   row.RequestCount,
 			successCount:   row.SuccessCount,
 			totalLatencyMs: row.TotalLatencyMs,
+			cache:          row.CacheUsage,
 			outputTokens:   row.OutputTokens,
 			generationMs:   row.GenerationMs,
 		}
@@ -196,6 +198,7 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 			SuccessRate:        math.Round(successRate*100) / 100,
 			AvgTps:             math.Round(avgTps*100) / 100,
 			RecentSuccessRates: recentSuccessRates(modelBuckets[name], 3),
+			CacheHitRate:       total.cache.HitRate(),
 			RequestCount:       total.requestCount,
 		})
 	}
@@ -206,18 +209,23 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 	return SummaryAllResult{Models: models}, nil
 }
 
+func (c *counters) add(value counters) {
+	c.requestCount += value.requestCount
+	c.successCount += value.successCount
+	c.totalLatencyMs += value.totalLatencyMs
+	c.ttftSumMs += value.ttftSumMs
+	c.ttftCount += value.ttftCount
+	c.outputTokens += value.outputTokens
+	c.generationMs += value.generationMs
+	c.cache.Add(value.cache)
+}
+
 func mergeModelTotals(totals map[string]counters, modelName string, value counters) {
 	if value.requestCount == 0 {
 		return
 	}
 	current := totals[modelName]
-	current.requestCount += value.requestCount
-	current.successCount += value.successCount
-	current.totalLatencyMs += value.totalLatencyMs
-	current.ttftSumMs += value.ttftSumMs
-	current.ttftCount += value.ttftCount
-	current.outputTokens += value.outputTokens
-	current.generationMs += value.generationMs
+	current.add(value)
 	totals[modelName] = current
 }
 
@@ -229,13 +237,7 @@ func mergeModelBucket(modelBuckets map[string]map[int64]counters, modelName stri
 		modelBuckets[modelName] = map[int64]counters{}
 	}
 	current := modelBuckets[modelName][bucketTs]
-	current.requestCount += value.requestCount
-	current.successCount += value.successCount
-	current.totalLatencyMs += value.totalLatencyMs
-	current.ttftSumMs += value.ttftSumMs
-	current.ttftCount += value.ttftCount
-	current.outputTokens += value.outputTokens
-	current.generationMs += value.generationMs
+	current.add(value)
 	modelBuckets[modelName][bucketTs] = current
 }
 
@@ -284,13 +286,7 @@ func mergeCounters(merged map[bucketKey]counters, key bucketKey, value counters)
 		return
 	}
 	current := merged[key]
-	current.requestCount += value.requestCount
-	current.successCount += value.successCount
-	current.totalLatencyMs += value.totalLatencyMs
-	current.ttftSumMs += value.ttftSumMs
-	current.ttftCount += value.ttftCount
-	current.outputTokens += value.outputTokens
-	current.generationMs += value.generationMs
+	current.add(value)
 	merged[key] = current
 }
 
@@ -327,18 +323,13 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 		series := make([]BucketPoint, 0, len(timestamps))
 		for _, ts := range timestamps {
 			value := buckets[ts]
-			total.requestCount += value.requestCount
-			total.successCount += value.successCount
-			total.totalLatencyMs += value.totalLatencyMs
-			total.ttftSumMs += value.ttftSumMs
-			total.ttftCount += value.ttftCount
-			total.outputTokens += value.outputTokens
-			total.generationMs += value.generationMs
+			total.add(value)
 			series = append(series, bucketPoint(ts, value))
 		}
 
 		results = append(results, GroupResult{
 			Group:        group,
+			CacheHitRate: total.cache.HitRate(),
 			AvgTtftMs:    avg(total.ttftSumMs, total.ttftCount),
 			AvgLatencyMs: avg(total.totalLatencyMs, total.requestCount),
 			SuccessRate:  successRate(total),
@@ -357,11 +348,34 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 func bucketPoint(ts int64, value counters) BucketPoint {
 	return BucketPoint{
 		Ts:           ts,
+		cache:        value.cache,
+		CacheHitRate: value.cache.HitRate(),
 		AvgTtftMs:    avg(value.ttftSumMs, value.ttftCount),
 		AvgLatencyMs: avg(value.totalLatencyMs, value.requestCount),
 		SuccessRate:  successRate(value),
 		AvgTps:       avgTps(value),
 	}
+}
+
+// AggregateCache combines only the groups exposed by the caller. Public
+// responses contain percentages, never the underlying traffic volumes.
+func AggregateCache(groups []GroupResult) (*float64, []CacheRatePoint) {
+	buckets := make(map[int64]model.CacheUsage)
+	var total model.CacheUsage
+	for _, group := range groups {
+		for _, point := range group.Series {
+			at := buckets[point.Ts]
+			at.Add(point.cache)
+			buckets[point.Ts] = at
+			total.Add(point.cache)
+		}
+	}
+	series := make([]CacheRatePoint, 0, len(buckets))
+	for ts, usage := range buckets {
+		series = append(series, CacheRatePoint{Ts: ts, CacheHitRate: usage.HitRate()})
+	}
+	sort.Slice(series, func(i, j int) bool { return series[i].Ts < series[j].Ts })
+	return total.HitRate(), series
 }
 
 func avg(sum int64, count int64) int64 {
@@ -397,6 +411,10 @@ func recordRedis(key bucketKey, sample Sample) {
 	pipe.HIncrBy(ctx, redisKey, "req", 1)
 	if sample.Success {
 		pipe.HIncrBy(ctx, redisKey, "ok", 1)
+		if sample.Cache.CacheInputTokens > 0 {
+			pipe.HIncrBy(ctx, redisKey, "cache_in", sample.Cache.CacheInputTokens)
+			pipe.HIncrBy(ctx, redisKey, "cache_read", sample.Cache.CacheReadTokens)
+		}
 	}
 	if sample.LatencyMs > 0 {
 		pipe.HIncrBy(ctx, redisKey, "lat", sample.LatencyMs)

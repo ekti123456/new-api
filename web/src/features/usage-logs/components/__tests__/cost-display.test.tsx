@@ -109,6 +109,18 @@ describe('log cost display', () => {
     domWindow.close()
   })
 
+  test('keeps the currency and fractional amount together in one unbroken label', async () => {
+    const rendered = await renderCost({ quota: 2139, other: null })
+    try {
+      const badge = rendered.container.querySelector('span.whitespace-nowrap')
+      assert.ok(badge)
+      assert.equal(badge.textContent, formatLogQuota(2139))
+      assert.equal(badge.childNodes.length, 1)
+    } finally {
+      await unmountCost(rendered)
+    }
+  })
+
   test('marks unresolved usage even with no token charge', async () => {
     const rendered = await renderCost({
       quota: 0,
