@@ -55,9 +55,13 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	usage := chatResult.Usage
 
-	if usage == nil || usage.TotalTokens == 0 {
+	if service.ResponsesJSONPending(&responsesResp, body) {
+		usage = service.PendingUsageReview(info)
+		chatResp.Usage = *usage
+	} else if responsesResp.Usage == nil {
 		text := service.ExtractOutputTextFromResponses(&responsesResp)
 		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
+		info.StreamStatus.SetUsageSource("estimated")
 		chatResp.Usage = *usage
 	}
 
@@ -85,6 +89,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
+	final := streamFinalUsage{info: info}
 	var finalResponse *dto.OpenAIResponsesResponse
 	var streamErr *types.NewAPIError
 
@@ -114,6 +119,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			break
 		}
 		accumulator.ProcessEvent(&streamResp)
+		final.observeResponses(&streamResp, data)
 		switch streamResp.Type {
 		case "response.completed", "response.done", "response.incomplete":
 			finalResponse = streamResp.Response
@@ -125,7 +131,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 					finalResponse.Status = []byte(`"incomplete"`)
 				}
 			}
-		case "response.failed", "response.error":
+		case "response.failed", "response.error", "error", "response.cancelled", "response.canceled":
 			if streamResp.Response != nil {
 				if oaiErr := streamResp.Response.GetOpenAIError(); oaiErr != nil && oaiErr.Type != "" {
 					streamErr = types.WithOpenAIError(*oaiErr, http.StatusInternalServerError)
@@ -145,12 +151,8 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 	if finalResponse == nil {
-		finalResponse = &dto.OpenAIResponsesResponse{
-			ID:        helper.GetResponseID(c),
-			CreatedAt: int(time.Now().Unix()),
-			Model:     info.UpstreamModelName,
-			Status:    []byte(`"completed"`),
-		}
+		// Nothing was written yet. Never manufacture a success from an EOF.
+		return nil, interruptedResponsesStream()
 	}
 	accumulator.SupplementResponseOutput(finalResponse)
 
@@ -165,12 +167,16 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	if chatID := helper.GetResponseID(c); chatID != "" {
 		chatResp.Id = chatID
 	}
-	usage := chatResult.Usage
-	if usage == nil || usage.TotalTokens == 0 {
+	usage := final.usage
+	if usage == nil && !final.canEstimate {
+		usage = service.PendingUsageReview(info)
+	}
+	if usage == nil {
 		text := service.ExtractOutputTextFromResponses(finalResponse)
 		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
-		chatResp.Usage = *usage
+		info.StreamStatus.SetUsageSource("estimated")
 	}
+	chatResp.Usage = *usage
 
 	responseValue := any(chatResp)
 	if info.RelayFormat != types.RelayFormatOpenAI {
@@ -340,16 +346,18 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if err := helper.WriteCommittedStreamError(c, info.RelayFormat, failure); err != nil {
 			info.StreamStatus.RecordError(err.Error())
 		}
+		return service.PendingUsageReview(info), nil
 	}
-	if usage == nil || usage.TotalTokens == 0 {
+	switch {
+	case final.usage != nil:
+		usage = final.usage
+	case !final.canEstimate:
+		usage = service.PendingUsageReview(info)
+	default:
 		usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		state.SetUsage(usage)
+		info.StreamStatus.SetUsageSource("estimated")
 	}
-	if !terminal {
-		// Settle the delivered output without generating a successful finish
-		// or passing an already-reported failure back to the controller.
-		return usage, nil
-	}
+	state.SetUsage(usage)
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo != nil {
 		info.ClaudeConvertInfo.Usage = usage
 	}

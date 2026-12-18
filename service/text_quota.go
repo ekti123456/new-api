@@ -412,14 +412,16 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// snapshots. This also excludes the request from tiered settlement
 		// and channel cache hit statistics.
 		usage = nil
-		extraContent = append(extraContent, "连接中断，未收到完整用量，输入和输出暂不计费，待核对")
-		logger.LogWarn(ctx, "stream usage pending review: final token counts unavailable after disconnect")
+		extraContent = append(extraContent, "请求异常结束，未收到完整用量，输入和输出暂不计费，待核对")
+		logger.LogWarn(ctx, "stream usage pending review: final token counts unavailable")
 	} else if usage == nil {
 		extraContent = append(extraContent, "上游无计费信息")
 	}
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
-	if originUsage != nil && !relayInfo.EmptyUpstreamResponse {
+	cacheUnavailable := relayInfo.UsagePendingReview || relayInfo.EmptyUpstreamResponse ||
+		relayInfo.StreamStatus.DeliverySnapshot().UsageSource == "estimated"
+	if originUsage != nil && !cacheUnavailable {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, billingUsage, relayInfo.GetFinalRequestRelayFormat())
 	}
 
@@ -506,7 +508,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if relayInfo.UsagePendingReview {
 		other["usage_pending_review"] = true
 	}
-	if relayInfo.EmptyUpstreamResponse {
+	if cacheUnavailable {
 		other["cache_usage_unavailable"] = true
 	}
 	if isLegacyClaudeDerivedOpenAIUsage(relayInfo, billingUsage) {

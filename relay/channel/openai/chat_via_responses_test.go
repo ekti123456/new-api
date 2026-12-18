@@ -262,8 +262,9 @@ func TestResponsesToChatDoesNotFinishInterruptedThinking(t *testing.T) {
 				if withThinking && tc.code == "upstream_stream_break" {
 					require.Nil(t, err)
 					require.NotNil(t, usage)
-					assert.Equal(t, 15, usage.PromptTokens)
-					assert.Positive(t, usage.CompletionTokens)
+					assert.True(t, info.UsagePendingReview)
+					assert.Zero(t, usage.PromptTokens)
+					assert.Zero(t, usage.CompletionTokens)
 					assert.Equal(t, 1, strings.Count(recorder.Body.String(), `"code":"upstream_stream_break"`))
 				} else {
 					require.NotNil(t, err)
@@ -281,32 +282,70 @@ func TestResponsesToChatDoesNotFinishInterruptedThinking(t *testing.T) {
 	}
 }
 
-func TestResponsesToChatInterruptUsesReportedUsageAndIgnoresPreambleOnly(t *testing.T) {
+func TestResponsesToChatInterruptRejectsProvisionalUsageAndIgnoresPreambleOnly(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 	const reported = `data: {"type":"response.created","response":{"usage":{"input_tokens":6,"output_tokens":2,"total_tokens":8}}}`
 	const created = `data: {"type":"response.created","response":{"status":"in_progress"}}`
 	for _, tc := range []struct {
-		event string
-		want  int
+		event       string
+		provisional bool
 	}{
-		{reported, 8},
-		{created, 0},
+		{reported, true},
+		{created, false},
 	} {
 		c, recorder, resp, info := newResponsesChatTestContext(t, tc.event+"\n\n", true)
 		info.SetEstimatePromptTokens(15)
 		usage, failure := OaiResponsesToChatStreamHandler(c, info, resp)
 		require.True(t, c.Writer.Written())
-		if tc.want == 0 {
+		if !tc.provisional {
 			require.NotNil(t, failure)
 			assert.Nil(t, usage)
 			assert.NotContains(t, recorder.Body.String(), "upstream_stream_break")
 		} else {
 			require.Nil(t, failure)
 			require.NotNil(t, usage)
-			assert.Equal(t, tc.want, usage.TotalTokens)
+			assert.Zero(t, usage.TotalTokens)
+			assert.True(t, info.UsagePendingReview)
 			assert.Equal(t, 1, strings.Count(recorder.Body.String(), "upstream_stream_break"))
+		}
+	}
+}
+
+func TestResponsesJSONUnverifiedAndZeroReceipts(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields                     string
+		pending                          bool
+		wantInput, wantOutput, wantCache int
+	}{
+		{"completed explicit zero", `"status":"completed","usage":{"input_tokens":0,"output_tokens":0}`, false, 0, 0, 0},
+		{"partial count", `"status":"incomplete","usage":{"input_tokens":9545}`, true, 0, 0, 0},
+		{"interrupted", `"status":"incomplete","usage":null`, true, 0, 0, 0},
+		{"cancelled", `"status":"cancelled"`, true, 0, 0, 0},
+		{"completed cached", `"status":"completed","usage":{"input_tokens":9545,"output_tokens":5,"total_tokens":9550,"input_tokens_details":{"cached_tokens":8704}}`, false, 9545, 5, 8704},
+	} {
+		for _, asChat := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/chat=%v", tc.name, asChat), func(t *testing.T) {
+				body := `{"id":"resp-test","model":"gpt-test","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial reply"}]}],` + tc.fields + "}"
+				c, recorder, resp, info := newResponsesChatTestContext(t, body, false)
+				resp.Header.Set("Content-Type", "application/json")
+				info.SetEstimatePromptTokens(9545)
+				h := OaiResponsesHandler
+				if asChat {
+					h = OaiResponsesToChatHandler
+				} else {
+					info.RelayFormat = types.RelayFormatOpenAIResponses
+				}
+				usage, failure := h(c, info, resp)
+				require.Nil(t, failure)
+				require.NotNil(t, usage)
+				assert.Contains(t, recorder.Body.String(), "partial reply")
+				assert.Equal(t, tc.pending, info.UsagePendingReview)
+				assert.Equal(t, tc.wantInput, usage.PromptTokens)
+				assert.Equal(t, tc.wantOutput, usage.CompletionTokens)
+				assert.Equal(t, tc.wantCache, usage.PromptTokensDetails.CachedTokens)
+			})
 		}
 	}
 }

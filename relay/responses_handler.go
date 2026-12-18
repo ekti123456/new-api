@@ -46,7 +46,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		responsesReq = req
 	case *dto.OpenAIResponsesCompactionRequest:
 		// Only fields documented for POST /v1/responses/compact are forwarded:
-		// model, input, instructions, previous_response_id, prompt_cache_key,
+		// model, input, image, instructions, previous_response_id, prompt_cache_key,
 		// prompt_cache_options, prompt_cache_retention, service_tier. Codex
 		// client_metadata is also preserved as transport metadata so downstream
 		// session affinity remains consistent.
@@ -59,6 +59,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		responsesReq = &dto.OpenAIResponsesRequest{
 			Model:                req.Model,
 			Input:                req.Input,
+			Image:                req.Image,
 			Instructions:         req.Instructions,
 			PreviousResponseID:   req.PreviousResponseID,
 			ParallelToolCalls:    req.ParallelToolCalls,

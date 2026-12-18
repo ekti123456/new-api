@@ -143,3 +143,66 @@ func TestHTTPStreamDisconnectUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestUnconfirmedResponsesUsageAfterText(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const preamble = "data: " + `{"type":"response.created","response":{"id":"resp_a","status":"in_progress"}}` + "\n\n" +
+		"data: " + `{"type":"response.output_text.delta","delta":"partial reply"}` + "\n\n" +
+		"data: " + `{"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed"}}` + "\n\n"
+	for _, tc := range []struct{ name, last string }{
+		{"early EOF", ""},
+		{"sentinel", "[DONE]"},
+		{"failure", `{"type":"response.failed","response":{"status":"failed","id":"resp_a"}}`},
+		{"error", `{"type":"error","message":"failure"}`},
+		{"empty receipt", `{"type":"response.failed","response":{"usage":{}}}`},
+		{"cancelled", `{"type":"response.cancelled","response":{"status":"cancelled"}}`},
+		{"partial receipt", `{"type":"response.incomplete","response":{"usage":{"input_tokens":23000}}}`},
+		{"wrong response", `{"type":"response.failed","response":{"id":"resp_b","usage":{"input_tokens":100,"output_tokens":9}}}`},
+		{"invalid cache", `{"type":"response.failed","response":{"usage":{"input_tokens":100,"output_tokens":9,"input_tokens_details":{"cached_tokens":101}}}}`},
+		{"failed status", `{"type":"response.completed","response":{"status":"failed"}}`},
+		{"unknown status", `{"type":"response.done","response":{"status":"queued"}}`},
+		{"contradictory state", `{"type":"response.completed","response":{"status":"completed","incomplete_details":{"reason":"limit"}}}`},
+		{"error in completion", `{"type":"response.completed","response":{"status":"completed","error":{"code":"partial"}}}`},
+		{"estimated", `{"type":"response.done","response":{"usage":{"input_tokens":100,"output_tokens":9,"billing_usage":{"estimated":true}}}}`},
+		{"conflicting counts", `{"type":"response.failed","response":{"usage":{"input_tokens":2,"input_tokens":9000,"output_tokens":9}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := preamble
+			if tc.last != "" {
+				body += "data: " + tc.last + "\n\n"
+			}
+			c, w, resp, info := newResponsesChatTestContext(t, body, true)
+			info.SetEstimatePromptTokens(9545)
+			usage, failure := OaiResponsesStreamHandler(c, info, resp)
+			require.Nil(t, failure)
+			require.NotNil(t, usage)
+			assert.True(t, info.UsagePendingReview)
+			assert.Equal(t, "missing", info.StreamStatus.DeliverySnapshot().UsageSource)
+			assert.Zero(t, usage.PromptTokens)
+			assert.Zero(t, usage.CompletionTokens)
+			assert.Nil(t, usage.BillingUsage)
+			assert.Contains(t, w.Body.String(), "partial reply")
+			require.NotNil(t, info.ResponsesUsageInfo)
+			require.NotNil(t, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview])
+			assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
+		})
+	}
+}
+
+func TestFailedResponseWithFinalUsageKeepsCache(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	body := "data: " + `{"type":"response.failed","response":{"status":"failed","usage":{"input_tokens":9545,"output_tokens":97,"input_tokens_details":{"cached_tokens":8704}}}}` + "\n\n"
+	c, _, resp, info := newResponsesChatTestContext(t, body, true)
+	usage, failure := OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, failure)
+	require.NotNil(t, usage)
+	assert.False(t, info.UsagePendingReview)
+	assert.Equal(t, "upstream", info.StreamStatus.DeliverySnapshot().UsageSource)
+	assert.Equal(t, 9545, usage.PromptTokens)
+	assert.Equal(t, 97, usage.CompletionTokens)
+	assert.Equal(t, 8704, usage.PromptTokensDetails.CachedTokens)
+}

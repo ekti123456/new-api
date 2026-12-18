@@ -69,6 +69,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 	imageCounter.Commit(info)
 
+	if service.ResponsesJSONPending(&responsesResponse, responseBody) {
+		return service.PendingUsageReview(info), nil
+	}
 	return &usage, nil
 }
 
@@ -111,9 +114,6 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	defer service.CloseResponseBodyGracefully(resp)
 
-	var usage = &dto.Usage{}
-	upstreamUsageSeen := false
-	usageSource := "missing"
 	var responseTextBuilder strings.Builder
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
@@ -131,16 +131,6 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		terminal := final.observeResponses(&streamResponse, data)
 		if terminal {
 			final.recordResponsesTerminal(&streamResponse)
-			if response := streamResponse.Response; response != nil && response.Usage != nil {
-				upstreamUsageSeen = true
-				usageSource = "upstream"
-				usage.PromptTokens = response.Usage.InputTokens
-				usage.CompletionTokens = response.Usage.OutputTokens
-				if details := response.Usage.InputTokensDetails; details != nil {
-					usage.PromptTokensDetails.CachedTokens = details.CachedTokens
-					usage.PromptTokensDetails.CacheWriteTokens = details.CacheWriteTokens
-				}
-			}
 		}
 		switch streamResponse.Type {
 		case "response.completed", "response.done":
@@ -221,12 +211,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	// An SSE sentinel or a clean socket close does not prove the Responses
-	// request finished. Keep any billable usage from a partially delivered reply.
+	// request finished. Report the interruption even after output was committed.
 	if info.StreamStatus.DeliverySnapshot().TerminalEvent == "" && c.Request.Context().Err() == nil {
 		failure := interruptedResponsesStream()
 		info.StreamStatus.RecordError(failure.Error())
 		if !c.Writer.Written() {
 			return nil, failure
+		}
+		// A completed image item was delivered before the upstream EOF.
+		// Partial images and explicit failed terminals never reach this branch.
+		if !imageCommitted && imageCounter.Count() > 0 {
+			imageCounter.Commit(info)
 		}
 		if info.StreamStatus.EndReason != relaycommon.StreamEndReasonHandlerStop {
 			if err := helper.WriteCommittedStreamError(c, types.RelayFormatOpenAIResponses, failure); err != nil {
@@ -235,23 +230,22 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 	}
 
-	if !upstreamUsageSeen && usage.CompletionTokens == 0 {
-		// 计算输出文本的 token 数量
-		tempStr := responseTextBuilder.String()
-		if len(tempStr) > 0 {
-			// 非正常结束，使用输出文本的 token 数量
-			completionTokens := service.CountTextToken(tempStr, info.UpstreamModelName)
-			usage.CompletionTokens = completionTokens
-			usageSource = "estimated"
-		}
+	if final.usage != nil {
+		return final.usage, nil
 	}
-
-	if !upstreamUsageSeen && usage.PromptTokens == 0 && usage.CompletionTokens != 0 {
+	if !final.canEstimate {
+		return service.PendingUsageReview(info), nil
+	}
+	usage := &dto.Usage{}
+	if responseTextBuilder.Len() > 0 {
+		usage.CompletionTokens = service.CountTextToken(responseTextBuilder.String(), info.UpstreamModelName)
+		info.StreamStatus.SetUsageSource("estimated")
+	} else {
+		info.StreamStatus.SetUsageSource("missing")
+	}
+	if usage.CompletionTokens != 0 {
 		usage.PromptTokens = info.GetEstimatePromptTokens()
 	}
-
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-	info.StreamStatus.SetUsageSource(usageSource)
-
 	return usage, nil
 }

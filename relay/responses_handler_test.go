@@ -57,6 +57,7 @@ func TestResponsesCompactPreservesClientMetadataWithoutPassingParityFields(t *te
 		turnID    = "01a06040-0000-7000-8000-000000000002"
 	)
 	body := `{"model":"` + modelName + `","input":[],"tools":[{"type":"function","name":"ignored"}],"reasoning":{"effort":"high"},"text":{"format":{"type":"text"}},"client_metadata":{"session_id":"` + rootID + `","thread_id":"` + rootID + `","x-codex-turn-metadata":"{\"session_id\":\"` + rootID + `\",\"thread_id\":\"` + rootID + `\",\"turn_id\":\"` + turnID + `\"}"}}`
+	body = strings.Replace(body, `"input":[]`, `"input":[],"image":{"context_compression":"disabled","unrelated":"discard"}`, 1)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(body))
@@ -90,11 +91,29 @@ func TestResponsesCompactPreservesClientMetadataWithoutPassingParityFields(t *te
 	require.NotNil(t, relayErr, "the test upstream intentionally rejects after capturing the request")
 	require.Equal(t, http.StatusBadRequest, relayErr.StatusCode)
 	require.NotEmpty(t, upstreamBody)
+	require.JSONEq(t, `{"context_compression":"disabled"}`, gjson.GetBytes(upstreamBody, "image").Raw)
 	require.Equal(t, rootID, gjson.GetBytes(upstreamBody, "client_metadata.session_id").String())
 	require.Equal(t, turnID, gjson.Get(gjson.GetBytes(upstreamBody, "client_metadata.x-codex-turn-metadata").String(), "turn_id").String())
 	require.False(t, gjson.GetBytes(upstreamBody, "tools").Exists())
 	require.False(t, gjson.GetBytes(upstreamBody, "reasoning").Exists())
 	require.False(t, gjson.GetBytes(upstreamBody, "text").Exists())
+}
+
+func TestResponsesImageControlSurvivesTypedRelay(t *testing.T) {
+	for _, compression := range []string{"enabled", "disabled", "auto", ""} {
+		body := `{"model":"m","input":[{"type":"input_image","image_url":"https://example.test/i"}]`
+		if compression != "" {
+			body += `,"image":{"context_compression":"` + compression + `","unrelated":"discard"}`
+		}
+		var req dto.OpenAIResponsesRequest
+		require.NoError(t, common2.UnmarshalJsonStr(body+"}", &req))
+		wire, err := common2.Marshal(req)
+		require.NoError(t, err)
+		require.Equal(t, compression != "", gjson.GetBytes(wire, "image").Exists())
+		require.Equal(t, compression, gjson.GetBytes(wire, "image.context_compression").String())
+		require.False(t, gjson.GetBytes(wire, "image.unrelated").Exists())
+		require.Equal(t, "https://example.test/i", gjson.GetBytes(wire, "input.0.image_url").String())
+	}
 }
 
 func TestResponsesCompactDropsClientMetadataForNonCodexDestination(t *testing.T) {

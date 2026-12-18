@@ -32,9 +32,10 @@ func scanOpenAIStream(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 // that raced a failed downstream write. Only the scanner's data worker mutates
 // this state. No request or response content is persisted for reconciliation.
 type streamFinalUsage struct {
-	info  *relaycommon.RelayInfo
-	id    string
-	usage *dto.Usage
+	info        *relaycommon.RelayInfo
+	id          string
+	usage       *dto.Usage
+	canEstimate bool
 }
 
 func (u *streamFinalUsage) matches(id string) bool {
@@ -92,7 +93,8 @@ func (u *streamFinalUsage) observeResponses(event *dto.ResponsesStreamResponse, 
 	default:
 		return false
 	}
-	if matches && response != nil && response.Usage != nil && confirmedCounts(gjson.Get(data, "response.usage"), "input_tokens", "output_tokens", response.Usage) {
+	u.canEstimate = matches && service.ResponsesCanEstimate(event)
+	if matches && response != nil && response.Usage != nil && service.ConfirmedResponsesUsage(gjson.Get(data, "response.usage"), event.Type, response) {
 		u.usage = &dto.Usage{}
 		service.ApplyResponsesUsage(u.usage, response.Usage)
 		u.info.StreamStatus.SetUsageSource("upstream")
@@ -141,7 +143,5 @@ func (u *streamFinalUsage) disconnectedUsage() (*dto.Usage, bool) {
 	if u.usage != nil {
 		return u.usage, true
 	}
-	u.info.StreamStatus.SetUsageSource("missing")
-	u.info.UsagePendingReview = true
-	return &dto.Usage{}, true
+	return service.PendingUsageReview(u.info), true
 }

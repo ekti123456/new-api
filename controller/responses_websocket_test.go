@@ -195,6 +195,9 @@ func TestResponsesWebSocketKeepsImagesAndToolNamespacesAcrossFrames(t *testing.T
 				`{"type":"response.create","model":"ws-billing","store":false,"previous_response_id":"r1","input":[{"type":"function_call_output","call_id":"call-1","output":"result"},{"role":"user","content":"next"}]}`,
 			}
 			for index, frame := range frames {
+				if index == 0 {
+					frame = strings.Replace(frame, `"store":false`, `"store":false,"image":{"context_compression":"disabled"}`, 1)
+				}
 				require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(frame)))
 				require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
 				actual := <-received
@@ -202,11 +205,13 @@ func TestResponsesWebSocketKeepsImagesAndToolNamespacesAcrossFrames(t *testing.T
 				assert.Equal(t, false, actual["store"])
 				input := actual["input"].([]any)
 				if index == 0 {
+					assert.Equal(t, map[string]any{"context_compression": "disabled"}, actual["image"])
 					image := input[0].(map[string]any)["content"].([]any)[0].(map[string]any)
 					assert.Equal(t, "data:image/png;base64,ORIGINAL", image["image_url"])
 					assert.Equal(t, "original", image["detail"])
 					assert.Equal(t, "functions", input[1].(map[string]any)["namespace"])
 				} else {
+					assert.NotContains(t, actual, "image")
 					assert.Equal(t, "r1", actual["previous_response_id"])
 					assert.Len(t, input, 2)
 					assert.Equal(t, "call-1", input[0].(map[string]any)["call_id"])
@@ -642,7 +647,7 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 
 // TEST_RESPONSES_SQL_DSN / TEST_RESPONSES_LOG_SQL_DSN optionally run these
 // entry-point regressions against isolated real MySQL/PostgreSQL databases.
-func TestResponsesWebSocketDisconnectSettlesDeliveredOutputOnce(t *testing.T) {
+func TestResponsesWebSocketDisconnectRefundsUnverifiedOutputOnce(t *testing.T) {
 	fixture := newResponsesWSBillingTest(t, `tier("output", c * 2)`, func(ws *websocket.Conn, _ *http.Request) {
 		if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
 			return
@@ -663,10 +668,61 @@ func TestResponsesWebSocketDisconnectSettlesDeliveredOutputOnce(t *testing.T) {
 	require.Equal(t, "response.output_text.delta", delta["type"])
 	assert.Equal(t, "hello", delta["delta"])
 	fixture.closeAndWait(t)
-	assertResponsesWSAccounting(t, fixture, []int{1})
-	var entry model.Log
-	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).First(&entry).Error)
+	entry := assertResponsesWSAccounting(t, fixture, []int{0})[0]
+	assert.Zero(t, entry.PromptTokens)
+	assert.Zero(t, entry.CompletionTokens)
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(entry.Other, &other))
+	assert.Equal(t, true, other["usage_pending_review"])
+	assert.Equal(t, true, other["cache_usage_unavailable"])
 	assert.Contains(t, entry.Other, "client_gone", "interrupted output keeps the actual delivery outcome")
+}
+
+func TestResponsesWebSocketFailedTurnDoesNotPolluteNextCacheReceipt(t *testing.T) {
+	f := newResponsesWSBillingTest(t, `tier("base", p * 2 + c * 10 + cr * 0.2)`, func(ws *websocket.Conn, _ *http.Request) {
+		for _, turn := range [][]string{
+			{
+				`{"type":"response.created","response":{"id":"failed","status":"in_progress"}}`,
+				`{"type":"response.output_text.delta","delta":"partial reply"}`,
+				`{"type":"response.failed","response":{"id":"failed","status":"failed","error":{"code":"upstream_stream_break","message":"interrupted"}}}`,
+			},
+			{`{"type":"response.completed","response":{"id":"next","status":"completed","output":[],"usage":{"input_tokens":1000,"output_tokens":0,"total_tokens":1000,"input_tokens_details":{"cached_tokens":800}}}}`},
+		} {
+			if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
+				return
+			}
+			for _, evt := range turn {
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(evt))) {
+					return
+				}
+			}
+		}
+		_, _, _ = ws.ReadMessage()
+	})
+	for _, kinds := range [][]string{{"response.created", "response.output_text.delta", "response.failed"}, {"response.completed"}} {
+		require.NoError(t, f.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
+		for _, kind := range kinds {
+			require.Equal(t, kind, readResponsesWSTestEvent(t, f.client)["type"])
+		}
+	}
+	f.closeAndWait(t)
+	assert.Equal(t, int32(1), f.connections.Load())
+	logs := assertResponsesWSAccounting(t, f, []int{0, 280})
+	for i, log := range logs {
+		var other map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+		if i == 0 {
+			assert.Zero(t, log.PromptTokens)
+			assert.Zero(t, log.CompletionTokens)
+			assert.Equal(t, true, other["usage_pending_review"])
+			assert.Equal(t, true, other["cache_usage_unavailable"])
+		} else {
+			assert.NotContains(t, other, "usage_pending_review")
+			assert.NotContains(t, other, "cache_usage_unavailable")
+			assert.Equal(t, 1000, log.PromptTokens)
+			assert.Equal(t, float64(800), other["cache_tokens"])
+		}
+	}
 }
 
 func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {

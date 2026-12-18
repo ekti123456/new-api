@@ -39,7 +39,7 @@ func TestResponsesTerminalUsageSourceAndExplicitZero(test *testing.T) {
 	}{
 		{name: "explicit zero is authoritative", usageJSON: `{"input_tokens":0,"output_tokens":0,"total_tokens":0}`, wantSource: "upstream", wantTotal: 0},
 		{name: "incomplete usage is retained", usageJSON: `{"input_tokens":11,"output_tokens":7,"total_tokens":18}`, wantSource: "upstream", wantTotal: 18},
-		{name: "absent usage estimates partial text", usageJSON: `null`, wantSource: "estimated", wantTotal: -1},
+		{name: "incomplete with no receipt stays pending", usageJSON: `null`, wantSource: "missing", wantTotal: 0},
 	} {
 		test.Run(scenario.name, func(test *testing.T) {
 			body := "data: " + `{"type":"response.output_text.delta","delta":"hello"}` + "\n\n" +
@@ -50,13 +50,30 @@ func TestResponsesTerminalUsageSourceAndExplicitZero(test *testing.T) {
 			usage, apiErr := OaiResponsesStreamHandler(ginContext, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
 			require.Nil(test, apiErr)
 			require.NotNil(test, usage)
-			if scenario.wantTotal >= 0 {
-				assert.Equal(test, scenario.wantTotal, usage.TotalTokens)
-			} else {
-				assert.Positive(test, usage.TotalTokens)
-			}
+			assert.Equal(test, scenario.wantTotal, usage.TotalTokens)
+			assert.Equal(test, scenario.wantSource == "missing", info.UsagePendingReview)
 			assert.Equal(test, scenario.wantSource, info.StreamStatus.DeliverySnapshot().UsageSource)
 		})
+	}
+}
+
+func TestResponsesTerminalSuccessfulOmissionStillUsesCompatibilityEstimate(t *testing.T) {
+	service.InitTokenEncoders()
+	originalTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = originalTimeout })
+	for _, kind := range []string{"response.completed", "response.done"} {
+		body := "data: " + `{"type":"response.output_text.delta","delta":"normal completion"}` + "\n\n" +
+			"data: " + `{"type":"` + kind + `","response":{"status":"completed"}}` + "\n\n"
+		c, _, resp, info := newResponsesChatTestContext(t, body, true)
+		info.SetEstimatePromptTokens(321)
+		usage, failure := OaiResponsesStreamHandler(c, info, resp)
+		require.Nil(t, failure)
+		require.NotNil(t, usage)
+		assert.Equal(t, 321, usage.PromptTokens)
+		assert.Positive(t, usage.CompletionTokens)
+		assert.False(t, info.UsagePendingReview)
+		assert.Equal(t, "estimated", info.StreamStatus.DeliverySnapshot().UsageSource)
 	}
 }
 

@@ -105,8 +105,8 @@ type RelayInfo struct {
 	// EmptyUpstreamResponse marks a stream with neither measured usage nor output.
 	// Its reservation must be released rather than settled as estimated usage.
 	EmptyUpstreamResponse bool
-	// UsagePendingReview suppresses token estimates and base fees when a
-	// disconnected HTTP client left no verifiable final usage.
+	// UsagePendingReview suppresses token estimates and base fees after an
+	// interrupted request or an unverifiable final usage receipt.
 	UsagePendingReview         bool
 	WindowBilling              *WindowBillingGrant
 	TokenId                    int

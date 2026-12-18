@@ -67,11 +67,14 @@ func TestDisconnectedHTTPUsageSettlement(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
 		tool, actual, audio bool
+		upstream            string
 	}{
 		{name: "unverified counts refund both reservations"},
 		{name: "only a confirmed tool is charged", tool: true},
 		{name: "audio also skips constant tier pricing", audio: true},
 		{name: "received cached usage settles once", actual: true},
+		{name: "partial output and upstream failure", upstream: "failed", tool: true},
+		{name: "partial output and upstream EOF", upstream: "eof"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -99,11 +102,23 @@ func TestDisconnectedHTTPUsageSettlement(t *testing.T) {
 			require.Nil(t, PreConsumeBilling(ctx, reserve, info))
 			require.Equal(t, initial-reserve, getUserQuota(t, 1))
 			require.Equal(t, initial-reserve, getTokenRemainQuota(t, 1))
-			cancel()
 			info.StreamStatus = relaycommon.NewStreamStatus()
-			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
-			info.StreamStatus.SetUsageSource("missing")
-			info.UsagePendingReview = !tc.actual
+			if tc.upstream != "" {
+				info.RelayMode = relayconstant.RelayModeResponses
+				a := NewResponsesUsageAccumulator(info)
+				a.Observe(&dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "partial reply"}, nil)
+				if tc.upstream == "failed" {
+					a.Observe(&dto.ResponsesStreamResponse{Type: "response.failed"}, nil)
+				}
+				require.Zero(t, a.Finish().TotalTokens)
+				require.True(t, info.UsagePendingReview)
+			} else {
+				cancel()
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
+				info.StreamStatus.SetUsageSource("missing")
+				info.UsagePendingReview = !tc.actual
+			}
+			// A late local estimate must not resurrect a pending token charge.
 			usage := &dto.Usage{PromptTokens: 207179, CompletionTokens: 20}
 			wantQuota := 0
 			if tc.tool {
@@ -149,6 +164,7 @@ func TestDisconnectedHTTPUsageSettlement(t *testing.T) {
 			assert.Zero(t, log.CompletionTokens)
 			assert.Contains(t, log.Content, "待核对")
 			assert.Equal(t, true, other["usage_pending_review"])
+			assert.Equal(t, true, other["cache_usage_unavailable"])
 			assert.Equal(t, "pending_review", other["admin_info"].(map[string]any)["usage_billing_path"])
 			assert.Equal(t, tc.tool, other["tool_surcharges"] != nil)
 		})
