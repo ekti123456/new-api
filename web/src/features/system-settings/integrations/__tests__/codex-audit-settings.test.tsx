@@ -61,6 +61,7 @@ const initial = {
     ip_block_enabled: false,
     ban_after: 2,
     window_seconds: 86400,
+    new_user_review_days: 7,
     cpa_instance_id: 'stable-instance',
   },
   connections: [

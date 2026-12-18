@@ -66,6 +66,7 @@ const schema = z.object({
     ip_block_enabled: z.boolean(),
     ban_after: z.number().int().min(1).max(1000),
     window_seconds: z.number().int().min(60).max(31536000),
+    new_user_review_days: z.number().int().min(0).max(2147483647),
     cpa_instance_id: z.string().max(256),
   }),
   connections: z
@@ -138,6 +139,7 @@ function AuditEditorForm(props: { initial: AuditEditor }) {
       client.setQueryData(['codex-audit-settings'], data)
       client.invalidateQueries({ queryKey: ['codex-audit-status'] })
       client.invalidateQueries({ queryKey: ['codex-policy'] })
+      client.invalidateQueries({ queryKey: ['users'] })
       toast.success(t('Audit settings saved and applied'))
     },
   })
@@ -206,25 +208,28 @@ function AuditEditorForm(props: { initial: AuditEditor }) {
                 }}
               />
             ))}
-            <div className='mt-4 grid gap-4 lg:grid-cols-2'>
-              {(['ban_after', 'window_seconds'] as const).map((name) => (
+            <div className='mt-4 grid gap-4 lg:grid-cols-3'>
+              {(
+                [
+                  ['ban_after', 'Violation threshold'],
+                  ['window_seconds', 'Violation window (seconds)'],
+                  ['new_user_review_days', 'New user review days (0 = off)'],
+                ] as const
+              ).map(([name, label]) => (
                 <FormField
                   key={name}
                   control={form.control}
                   name={`settings.${name}`}
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>
-                        {t(
-                          name === 'ban_after'
-                            ? 'Violation threshold'
-                            : 'Violation window (seconds)'
-                        )}
-                      </FormLabel>
+                      <FormLabel>{t(label)}</FormLabel>
                       <FormControl>
                         <Input
                           {...field}
                           type='number'
+                          value={Number.isNaN(field.value) ? '' : field.value}
+                          min={name === 'new_user_review_days' ? 0 : undefined}
+                          step={1}
                           disabled={save.isPending}
                           onChange={(e) =>
                             field.onChange(e.target.valueAsNumber)

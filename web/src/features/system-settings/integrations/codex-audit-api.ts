@@ -42,6 +42,7 @@ export type AuditSettings = {
   ip_block_enabled: boolean
   ban_after: number
   window_seconds: number
+  new_user_review_days: number
   cpa_instance_id: string
 }
 

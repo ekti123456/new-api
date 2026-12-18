@@ -124,35 +124,105 @@ func TestPolicyRestrictionAdminEndpointsRequireRootAndReleasePersistently(t *tes
 	assert.True(t, blocked)
 }
 
-func TestCYBReviewAdminCanToggleOnlyEnrolledUsers(t *testing.T) {
+func TestCYBReviewRootCanToggleBeforeFirstIncident(t *testing.T) {
 	db := setupManageUserTestDB(t)
+	conn, err := db.DB()
+	require.NoError(t, err)
+	conn.SetMaxOpenConns(1)
 	user := model.User{Username: "cyb-target", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "review-target"}
 	root := model.User{Username: "cyb-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AffCode: "review-root", AccessToken: common.GetPointer("cyb-root-key")}
 	require.NoError(t, db.Create(&user).Error)
 	require.NoError(t, db.Create(&root).Error)
 	router := gin.New()
 	router.PUT("/users/:id", middleware.RootAuth(), UpdateCYBReview)
-	change := func(field string, enabled bool) int {
-		body, err := common.Marshal(gin.H{"field": field, "enabled": enabled})
+	var writes int64
+	update := func(payload gin.H) int {
+		body, err := common.Marshal(payload)
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPut, "/users/"+strconv.Itoa(user.Id), bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer cyb-root-key")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
+		// Rejected writes use the asynchronous admin audit fallback. Wait for
+		// its record before changing roles or closing the shared test database.
+		writes++
+		require.Eventually(t, func() bool {
+			var logged int64
+			return db.Model(&model.Log{}).Where("user_id = ? AND type = ?", root.Id, model.LogTypeManage).Count(&logged).Error == nil && logged == writes
+		}, 2*time.Second, 5*time.Millisecond)
 		return w.Code
 	}
-	require.Equal(t, 409, change("cyb_request_filter", true))
-	require.NoError(t, db.Table("users").Where("id = ?", user.Id).Updates(map[string]any{"first_cyb_at": int64(123), "cyb_request_filter": true, "cyb_codex_review": true}).Error)
+	change := func(field string, enabled bool) int {
+		return update(gin.H{"field": field, "enabled": enabled})
+	}
+	require.Equal(t, 200, change("cyb_request_filter", true))
 	for _, want := range [][2]bool{{false, true}, {false, false}, {true, false}, {true, true}} {
 		require.Equal(t, 200, change("cyb_request_filter", want[0]))
 		require.Equal(t, 200, change("cyb_codex_review", want[1]))
 		require.NoError(t, db.First(&user, user.Id).Error)
+		assert.Zero(t, user.FirstCYBAt, "a manual change must not manufacture a CYB decision")
 		rows := cybReviewUserRows([]*model.User{&user})
 		assert.Equal(t, want[0], rows[0].RequestFilter)
 		assert.Equal(t, want[1], rows[0].CodexReview)
 		data, err := common.Marshal(user)
 		require.NoError(t, err)
 		assert.NotContains(t, string(data), "first_cyb_at")
+		assert.NotContains(t, string(data), "cyb_request_filter")
 	}
+	require.Equal(t, 400, update(gin.H{"field": "cyb_request_filter"}))
+	require.Equal(t, 400, update(gin.H{"field": "cyb_request_filter", "reset": true, "enabled": true}))
+	require.Equal(t, 200, update(gin.H{"field": "cyb_request_filter", "reset": true}))
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.False(t, user.CYBRequestFilterManual)
+	assert.True(t, user.CYBCodexReviewManual)
 	require.Equal(t, 400, change("role", true))
+	require.NoError(t, db.Model(&user).Update("role", common.RoleAdminUser).Error)
+	assert.Equal(t, 409, change("cyb_request_filter", true))
+	require.NoError(t, db.Model(&user).Update("role", common.RoleCommonUser).Error)
+	require.NoError(t, db.Delete(&user).Error)
+	assert.Equal(t, 409, change("cyb_request_filter", false))
+}
+
+func TestCYBReviewRegistrationWindowOnAdminList(t *testing.T) {
+	now := time.Now().Unix()
+	users := []*model.User{
+		{CreatedAt: now - 6*86400, Role: common.RoleCommonUser},
+		{CreatedAt: now - 8*86400, Role: common.RoleCommonUser},
+		{CreatedAt: now, Role: common.RoleAdminUser},
+	}
+	common.OptionMapRWMutex.Lock()
+	oldMap := common.OptionMap
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = oldMap
+		common.OptionMapRWMutex.Unlock()
+	})
+	for _, tc := range []struct {
+		option string
+		want   []bool
+	}{
+		{"", []bool{true, false, false}},
+		{`{"window_seconds":60}`, []bool{true, false, false}},
+		{`{"new_user_review_days":14}`, []bool{true, true, false}},
+		{`{"new_user_review_days":0}`, []bool{false, false, false}},
+	} {
+		if tc.option != "" {
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap[common.CodexPolicyOption] = tc.option
+			common.OptionMapRWMutex.Unlock()
+		}
+		rows := cybReviewUserRows(users)
+		for i, want := range tc.want {
+			assert.Equal(t, want, rows[i].RequestFilter, "settings=%s user=%d", tc.option, i)
+			assert.Equal(t, want, rows[i].CodexReview, "settings=%s user=%d", tc.option, i)
+			assert.Zero(t, rows[i].CYBReview.FirstCYBAt)
+		}
+		wire, err := common.Marshal(rows[0])
+		require.NoError(t, err)
+		assert.Contains(t, string(wire), `"first_cyb_at":0`)
+		assert.Contains(t, string(wire), `"cyb_request_filter":`+strconv.FormatBool(tc.want[0]))
+		assert.Contains(t, string(wire), `"cyb_codex_review":`+strconv.FormatBool(tc.want[0]))
+	}
 }

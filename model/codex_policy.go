@@ -131,10 +131,8 @@ func ApplyCodexPolicyDecision(input CodexPolicyDecisionInput) (CodexPolicyDecisi
 			return nil
 		}
 		if confirmedCYB {
-			// First enrollment owns the defaults. Later decisions cannot undo an operator's change.
-			if err := tx.Table("users").Where("id = ? AND first_cyb_at = 0", user.Id).Updates(map[string]any{
-				"first_cyb_at": decision.CreatedAt, "cyb_request_filter": true, "cyb_codex_review": true,
-			}).Error; err != nil {
+			if err := tx.Table("users").Where("id = ? AND first_cyb_at = 0", user.Id).
+				Updates(firstCYBReviewUpdates(decision.CreatedAt)).Error; err != nil {
 				return err
 			}
 		}

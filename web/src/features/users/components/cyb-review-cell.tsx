@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { RotateCcw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -29,42 +30,73 @@ import type { User } from '../types'
 
 type ReviewField = 'cyb_request_filter' | 'cyb_codex_review'
 
-export function CYBReviewCell({ user }: { user: User }) {
+type ReviewChange = { field: ReviewField } & (
+  | { enabled: boolean }
+  | { reset: true }
+)
+
+export function CYBReviewCell(props: { user: User }) {
   const { t } = useTranslation()
+  const user = props.user
   const root = useAuthStore((s) => s.auth.user?.role === 100)
   const client = useQueryClient()
   const mutation = useMutation({
-    mutationFn: async (change: { field: ReviewField; enabled: boolean }) => {
+    mutationFn: async (change: ReviewChange) => {
       const result = await api.put(`/api/user/${user.id}/cyb-review`, change)
       if (!result.data.success) throw new Error(result.data.message)
     },
     onSuccess: () => client.invalidateQueries({ queryKey: ['users'] }),
     onError: () => toast.error(t('Unable to update CYB review')),
   })
-  if (!user.first_cyb_at) return <span>—</span>
+  const canEdit = root && user.role < 10 && !isUserDeleted(user)
+  const days = user.new_user_review_days_left ?? 0
+  let heading = ''
+  if (user.first_cyb_at) {
+    heading = `${t('First CYB')} · ${new Date(user.first_cyb_at * 1000).toLocaleString()}`
+  } else if (days > 0) {
+    heading = t('New user · {{days}}d left', { days })
+  }
   return (
     <div className='grid gap-1'>
-      <span className='text-muted-foreground text-xs'>
-        {t('First CYB')} · {new Date(user.first_cyb_at * 1000).toLocaleString()}
-      </span>
-      {(['cyb_request_filter', 'cyb_codex_review'] as const).map((field) => (
-        <label key={field} className='flex items-center gap-2'>
-          <Switch
-            size='sm'
-            checked={!!user[field]}
-            disabled={
-              !root ||
-              mutation.isPending ||
-              user.role >= 10 ||
-              isUserDeleted(user)
-            }
-            onCheckedChange={(enabled) => mutation.mutate({ field, enabled })}
-          />
-          {field === 'cyb_request_filter'
+      {heading && (
+        <span className='text-muted-foreground text-xs'>{heading}</span>
+      )}
+      {(['cyb_request_filter', 'cyb_codex_review'] as const).map((field) => {
+        const label =
+          field === 'cyb_request_filter'
             ? t('NewAPI request filter')
-            : t('Codex2 enhanced review')}
-        </label>
-      ))}
+            : t('Codex2 enhanced review')
+        const resetLabel = t('Restore automatic setting for {{name}}', {
+          name: label,
+        })
+        return (
+          <div key={field} className='flex items-center gap-1'>
+            <label className='flex items-center gap-2'>
+              <Switch
+                size='sm'
+                checked={!!user[field]}
+                disabled={!canEdit || mutation.isPending}
+                onCheckedChange={(enabled) =>
+                  mutation.mutate({ field, enabled })
+                }
+              />
+              {label}
+            </label>
+            {canEdit && user[`${field}_manual`] && (
+              <button
+                type='button'
+                className='text-muted-foreground hover:text-foreground inline-flex size-5 shrink-0 items-center justify-center rounded-sm focus-visible:ring-2'
+                title={resetLabel}
+                aria-label={resetLabel}
+                disabled={mutation.isPending}
+                onClick={() => mutation.mutate({ field, reset: true })}
+              >
+                <RotateCcw aria-hidden='true' className='size-3.5' />
+              </button>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }

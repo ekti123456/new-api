@@ -126,6 +126,10 @@ func SaveCodex2APIPolicySettings(c *gin.Context) {
 		return
 	}
 	s := input.Settings
+	if s.NewUserReviewDays == nil {
+		// Clients opened before this field existed must not reset a custom duration.
+		s.NewUserReviewDays = old.NewUserReviewDays
+	}
 	s.Bindings = nil
 	for _, entry := range input.Connections {
 		b, err := resolveCodexConnection(entry, old)

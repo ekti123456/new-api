@@ -95,8 +95,11 @@ func TestCodexAuditEditorPersistsRedactsAndReloads(t *testing.T) {
 			key := "sk-editor-only-test"
 			old, source, revision, err := channel.ReadNewAPIPolicySettings()
 			require.NoError(t, err)
+			require.NotNil(t, old.NewUserReviewDays)
+			require.EqualValues(t, 7, *old.NewUserReviewDays)
 			editor := redactedCodexPolicyEditor(old, source, revision)
 			editor.Settings.Enabled = true
+			editor.Settings.NewUserReviewDays = common.GetPointer(int32(14))
 			editor.Connections = []codexConnectionEditor{{NewAPIPolicyBinding: channel.NewAPIPolicyBinding{Target: "https://c2.example", PlatformID: "newapi-a", Secret: secret, Enabled: true}, APIKey: key}}
 			do := func(method string, body any, handler gin.HandlerFunc) *httptest.ResponseRecorder {
 				raw, err := common.Marshal(body)
@@ -118,9 +121,11 @@ func TestCodexAuditEditorPersistsRedactsAndReloads(t *testing.T) {
 			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &envelope))
 			require.True(t, envelope.Success, w.Body.String())
 			assert.True(t, envelope.Data.Connections[0].SecretConfigured)
+			assert.EqualValues(t, 14, common.NewUserReviewDays())
 			assert.Equal(t, 409, do("PUT", editor, SaveCodex2APIPolicySettings).Code, "stale editor cannot replace a newer snapshot")
 			editor = envelope.Data
 			editor.Settings.AuditEnabled = false
+			editor.Settings.NewUserReviewDays = nil // An older client didn't submit a duration.
 			w = do("PUT", editor, SaveCodex2APIPolicySettings)
 			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &envelope))
 			require.True(t, envelope.Success, w.Body.String())
@@ -128,6 +133,8 @@ func TestCodexAuditEditorPersistsRedactsAndReloads(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, secret, stored.Bindings[0].Secret)
 			assert.False(t, stored.AuditEnabled)
+			require.NotNil(t, stored.NewUserReviewDays)
+			assert.EqualValues(t, 14, *stored.NewUserReviewDays)
 			var option model.Option
 			require.NoError(t, db.Where(&model.Option{Key: channel.NewAPIPolicyOption}).First(&option).Error)
 			assert.NotContains(t, option.Value, key, "raw calling key is not stored")
@@ -150,9 +157,17 @@ func TestCodexAuditEditorPersistsRedactsAndReloads(t *testing.T) {
 			editor = envelope.Data
 			editor.Connections[0].Target = "https://c2.example"
 			editor.Settings.Enabled = false
+			editor.Settings.NewUserReviewDays = common.GetPointer(int32(-1))
+			w = do("PUT", editor, SaveCodex2APIPolicySettings)
+			assert.Contains(t, w.Body.String(), "new_user_review_days")
+			assert.EqualValues(t, 14, common.NewUserReviewDays())
+			editor.Settings.NewUserReviewDays = common.GetPointer(int32(0))
 			w = do("PUT", editor, SaveCodex2APIPolicySettings)
 			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &envelope))
 			require.True(t, envelope.Success)
+			assert.EqualValues(t, 0, common.NewUserReviewDays())
+			require.NotNil(t, envelope.Data.Settings.NewUserReviewDays)
+			assert.Zero(t, *envelope.Data.Settings.NewUserReviewDays)
 			w = do(http.MethodGet, nil, GetCodex2APIConnectionStatus)
 			assert.Contains(t, w.Body.String(), "disabled")
 		})

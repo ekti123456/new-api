@@ -23,6 +23,7 @@ type NewAPIPolicySettings struct {
 	DeviceBlockEnabled     bool                  `json:"ip_block_enabled"`
 	BanAfter               int                   `json:"ban_after"`
 	WindowSeconds          int                   `json:"window_seconds"`
+	NewUserReviewDays      *int32                `json:"new_user_review_days"`
 	CPAInstanceID          string                `json:"cpa_instance_id"`
 	Bindings               []newAPIPolicyBinding `json:"bindings"`
 }
@@ -54,6 +55,12 @@ func savedNewAPIPolicySettings() (NewAPIPolicySettings, bool, error) {
 }
 
 func (s *NewAPIPolicySettings) Normalize() error {
+	// Older snapshots have no field. Explicit zero disables just the new-user window.
+	if s.NewUserReviewDays == nil {
+		s.NewUserReviewDays = common.GetPointer(common.DefaultNewUserReviewDays)
+	} else if *s.NewUserReviewDays < 0 {
+		return fmt.Errorf("new_user_review_days must be a non-negative integer")
+	}
 	if s.BanAfter < 1 || s.BanAfter > 1000 || s.WindowSeconds < 60 || s.WindowSeconds > 31536000 {
 		return fmt.Errorf("ban_after must be 1-1000; window_seconds must be 60-31536000")
 	}

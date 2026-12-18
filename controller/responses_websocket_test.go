@@ -759,7 +759,7 @@ func (fixture *responsesWSBillingTest) closeAndWait(t *testing.T) {
 }
 
 func TestResponsesWebSocketRefreshesCYBReviewOnSameConnection(t *testing.T) {
-	flags := make(chan bool, 3)
+	flags := make(chan bool, 5)
 	fixture := newResponsesWSBillingTest(t, `tier("base", p * 2)`, func(ws *websocket.Conn, _ *http.Request) {
 		for turn := 0; ; turn++ {
 			_, body, err := ws.ReadMessage()
@@ -784,11 +784,21 @@ func TestResponsesWebSocketRefreshesCYBReviewOnSameConnection(t *testing.T) {
 	t.Setenv("CODEX2API_POLICY_ENABLED", "true")
 	t.Setenv("CODEX2API_POLICY_TARGETS", fixture.channel.GetBaseURL())
 	t.Setenv("CODEX2API_POLICY_SECRET", "0123456789abcdef0123456789abcdef")
-	for _, want := range []bool{false, true, false} {
-		require.NoError(t, model.DB.Table("users").Where("id = ?", fixture.user.Id).Update("cyb_codex_review", want).Error)
+	// A single connection spans automatic expiry and per-user overrides.
+	now := time.Now().Unix()
+	for _, tc := range []struct {
+		age      int64
+		override *bool
+		want     bool
+	}{
+		{1, nil, true}, {8, nil, false}, {8, common.GetPointer(true), true},
+		{1, common.GetPointer(false), false}, {1, nil, true},
+	} {
+		require.NoError(t, model.DB.Table("users").Where("id = ?", fixture.user.Id).Update("created_at", now-tc.age*86400).Error)
+		require.NoError(t, model.SetCYBReview(fixture.user.Id, "cyb_codex_review", tc.override))
 		require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"review test"}`)))
 		require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
-		require.Equal(t, want, <-flags)
+		require.Equal(t, tc.want, <-flags)
 	}
 	assert.EqualValues(t, 1, fixture.connections.Load())
 	fixture.closeAndWait(t)
