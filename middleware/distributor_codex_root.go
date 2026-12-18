@@ -389,7 +389,8 @@ func codexCompatibleTurnPhaseRole(resolution relaychannel.CodexRootSessionResolu
 	if currentRootID != "" && !resolution.Resolved {
 		return codexTurnRouteRole{}, false
 	}
-	if currentRootID != "" && !strings.EqualFold(currentRootID, mappedRootID) {
+	sameRoot := currentRootID != "" && strings.EqualFold(currentRootID, mappedRootID)
+	if currentRootID != "" && !sameRoot {
 		// Internal children can present their own leaf Thread as a temporary
 		// root and then recover the real root through their recorded Turn. This
 		// mirrors the replacement rule below without allowing a user fork to
@@ -404,7 +405,8 @@ func codexCompatibleTurnPhaseRole(resolution relaychannel.CodexRootSessionResolu
 		}
 	}
 	currentSource := strings.TrimSpace(resolution.ThreadSource)
-	if currentSource != "" && !strings.EqualFold(currentSource, stored.ThreadSource) {
+	storedSource := strings.TrimSpace(stored.ThreadSource)
+	if currentSource != "" && !strings.EqualFold(currentSource, storedSource) {
 		return codexTurnRouteRole{}, false
 	}
 	currentSubagent := strings.TrimSpace(resolution.SubagentKind)
@@ -412,13 +414,20 @@ func codexCompatibleTurnPhaseRole(resolution relaychannel.CodexRootSessionResolu
 		return codexTurnRouteRole{}, false
 	}
 	if stored.RootOwner {
+		// codex_exec omits thread_source on both phases. Only an independently
+		// resolved, matching main root may change phase without that label.
+		// A turn ID alone or a child referencing the root is insufficient.
+		unlabelledRoot := storedSource == "" && !stored.Related && sameRoot && !resolution.Related &&
+			!resolution.TurnLineageConflict && !resolution.ThreadSourceInvalid &&
+			resolution.ParentTurnID == "" &&
+			(resolution.RootTurnID == "" || resolution.RootTurnID == resolution.TurnID)
 		if strings.TrimSpace(stored.PassiveFeature) != "" ||
-			!strings.EqualFold(strings.TrimSpace(stored.ThreadSource), "user") ||
+			(!unlabelledRoot && !strings.EqualFold(storedSource, "user")) ||
 			strings.TrimSpace(stored.SubagentKind) != "" {
 			return codexTurnRouteRole{}, false
 		}
-	} else if !stored.Related || strings.TrimSpace(stored.ThreadSource) == "" ||
-		strings.EqualFold(strings.TrimSpace(stored.ThreadSource), "user") ||
+	} else if !stored.Related || storedSource == "" ||
+		strings.EqualFold(storedSource, "user") ||
 		strings.TrimSpace(stored.PassiveFeature) == "" {
 		return codexTurnRouteRole{}, false
 	}
@@ -797,7 +806,8 @@ func selectedCodexRootChannelBinding(c *gin.Context, resolution relaychannel.Cod
 func selectedCodexTurnRootBinding(c *gin.Context, resolution relaychannel.CodexRootSessionResolution) (int, string, string, service.CodexRootChannelBinding, service.CodexTurnRouteIdentity, bool) {
 	turnID := strings.TrimSpace(resolution.TurnID)
 	rootID := strings.TrimSpace(resolution.RootID)
-	if c == nil || turnID == "" || rootID == "" || !resolution.Resolved || resolution.TurnLineageConflict {
+	if c == nil || turnID == "" || rootID == "" || !resolution.Resolved ||
+		resolution.TurnLineageConflict || resolution.ThreadSourceInvalid {
 		return 0, "", "", service.CodexRootChannelBinding{}, service.CodexTurnRouteIdentity{}, false
 	}
 	rootOwner := isCodexRecentMainRoute(c, resolution)

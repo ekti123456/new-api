@@ -265,6 +265,7 @@ type CodexRootSessionResolution struct {
 	RootTurnID          string
 	TurnTrigger         string
 	TurnLineageConflict bool
+	ThreadSourceInvalid bool
 	IdentityConflict    bool
 	Resolved            bool
 	Related             bool
@@ -359,6 +360,7 @@ func ResolveCodexRootSessionForDistribution(c *gin.Context) CodexRootSessionReso
 		RootTurnID:          resolution.rootTurnID,
 		TurnTrigger:         resolution.turnTrigger,
 		TurnLineageConflict: resolution.turnLineageConflict,
+		ThreadSourceInvalid: evidence.threadSources.conflict,
 		IdentityConflict:    resolution.state == newAPIPolicyRootSessionConflict,
 		Resolved:            resolution.state == newAPIPolicyRootSessionResolved,
 		Related:             resolution.relation == newAPIPolicyRootSessionRelationRelated,

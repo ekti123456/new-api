@@ -970,6 +970,103 @@ func TestCodexUserCompactionMayReuseComposerTurnID(t *testing.T) {
 	require.Empty(t, mapping.SubagentKind)
 }
 
+func TestCodexExecTurnPhaseWithoutThreadSource(t *testing.T) {
+	channel, key, _ := setupCodexRootDistributorTest(t)
+	for i, tc := range []struct {
+		first, next string
+		window      int
+	}{
+		{"turn", "compaction", 96},
+		{"compaction", "turn", 97},
+		{"compact", "turn", 97},
+	} {
+		t.Run(tc.first+"_to_"+tc.next, func(t *testing.T) {
+			userID := 62250 + i
+			root := fmt.Sprintf("01a06021-0000-7000-8000-%012d", 401+i)
+			turn := fmt.Sprintf("01a06021-0000-7000-8000-%012d", 411+i)
+			request := func(kind string, window, channelID int) (*gin.Context, *httptest.ResponseRecorder) {
+				c, w := codexMainRootContext(userID, 82250, channelID, root)
+				t.Cleanup(func() { common.CleanupBodyStorage(c) })
+				windowID := fmt.Sprintf("%s:%d", root, window)
+				metadata, err := common.Marshal(map[string]string{
+					"session_id": root, "thread_id": root, "window_id": windowID,
+					"turn_id": turn, "root_turn_id": turn, "turn_trigger": "exec", "request_kind": kind,
+				})
+				require.NoError(t, err)
+				c.Request.Header.Set("User-Agent", "codex_exec/0.165.0")
+				c.Request.Header.Set("X-Codex-Window-Id", windowID)
+				c.Request.Header.Set("X-Codex-Turn-Metadata", string(metadata))
+				return c, w
+			}
+			first, w := request(tc.first, 96, channel.Id)
+			Distribute()(first)
+			require.Equal(t, http.StatusOK, w.Code)
+			require.False(t, first.IsAborted())
+
+			next, w := request(tc.next, tc.window, 0)
+			Distribute()(next)
+			require.Equal(t, http.StatusOK, w.Code)
+			require.False(t, next.IsAborted())
+			require.True(t, common.GetContextKeyBool(next, constant.ContextKeyCodexRootChannelPinned))
+			require.Equal(t, channel.Id, common.GetContextKeyInt(next, constant.ContextKeyChannelId))
+			require.Equal(t, key, common.GetContextKeyString(next, constant.ContextKeyChannelKey))
+			resolved := relaychannel.ResolveCodexRootSessionForDistribution(next)
+			require.Equal(t, root, resolved.RootID)
+			require.Equal(t, tc.next, resolved.RequestKind)
+			require.Empty(t, resolved.ThreadSource)
+			require.False(t, resolved.Related)
+			require.Empty(t, relaychannel.CodexPassiveRootSessionOverrideFeature(next))
+
+			stored, _, found, err := service.ResolveCodexTurnRootBinding(t.Context(), userID, turn)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.True(t, stored.RootOwner)
+			require.Equal(t, tc.first, stored.RequestKind)
+			require.Empty(t, stored.ThreadSource)
+		})
+	}
+}
+
+func TestCodexUnlabelledPhaseCannotUseUnprovenOrDerivedRoot(t *testing.T) {
+	channel, _, _ := setupCodexRootDistributorTest(t)
+	const (
+		root  = "01a06021-0000-7000-8000-000000000421"
+		turn  = "01a06021-0000-7000-8000-000000000422"
+		other = "01a06021-0000-7000-8000-000000000423"
+	)
+	first, _ := codexMainRootContext(62260, 82260, channel.Id, root)
+	defer common.CleanupBodyStorage(first)
+	first.Request.Header.Set("X-Codex-Turn-Metadata", `{"turn_id":"`+turn+`","request_kind":"turn"}`)
+	Distribute()(first)
+	require.False(t, first.IsAborted())
+	for _, tc := range []struct{ name, root, extra string }{
+		{"different_root", other, ""},
+		{"missing_root", "", ""},
+		{"related", root, `,"parent_thread_id":"` + other + `"`},
+		{"child_turn", root, `,"parent_turn_id":"` + other + `"`},
+		{"foreign_ancestor", root, `,"root_turn_id":"` + other + `"`},
+		{"conflicting_sources", root, `,"thread_source":"user"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w := codexMainRootContext(62260, 82260, 0, tc.root)
+			defer common.CleanupBodyStorage(c)
+			if tc.root == "" {
+				for _, h := range []string{"Session-Id", "Thread-Id", "X-Client-Request-Id", "X-Codex-Window-Id"} {
+					c.Request.Header.Del(h)
+				}
+			}
+			c.Request.Header.Set("X-Codex-Turn-Metadata", `{"turn_id":"`+turn+`","request_kind":"compaction"`+tc.extra+`}`)
+			if tc.name == "conflicting_sources" {
+				c.Request.Header.Add("X-Codex-Turn-Metadata", `{"thread_source":"system"}`)
+			}
+			Distribute()(c)
+			require.True(t, c.IsAborted())
+			require.Equal(t, http.StatusServiceUnavailable, w.Code)
+			require.False(t, common.GetContextKeyBool(c, constant.ContextKeyCodexRootChannelPinned))
+		})
+	}
+}
+
 func TestCodexUserCompactionWithParentGraphMayReuseComposerTurnID(t *testing.T) {
 	channel, key, _ := setupCodexRootDistributorTest(t)
 	const (
