@@ -78,6 +78,17 @@ func TestPricingCacheUsage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, onlyA.Models, 2)
 	assert.Equal(t, 100.0, requireRate(t, onlyA.Models[0].CacheHitRate))
+	// The card shows the latest 24 real samples without changing totals.
+	for i := int64(0); i < 26; i++ {
+		seed("history", "card", now-i*60, 100, 80)
+	}
+	history, err := QuerySummaryAll(24, []string{"card"})
+	require.NoError(t, err)
+	require.Len(t, history.Models, 1)
+	assert.Len(t, history.Models[0].RecentSuccessRates, 24)
+	assert.EqualValues(t, 26, history.Models[0].RequestCount)
+	assert.Equal(t, 80.0, requireRate(t, history.Models[0].CacheHitRate))
+	assert.Len(t, summary.Models[1].RecentSuccessRates, 1)
 	for _, payload := range []any{summary, result} {
 		public, err := common.Marshal(payload)
 		require.NoError(t, err)

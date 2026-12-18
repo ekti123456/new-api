@@ -19,116 +19,107 @@ For commercial licensing, please contact support@quantumnous.com
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { getSuccessRateDotClass } from '@/features/performance-metrics/lib/format'
+import {
+  formatLatency,
+  formatThroughput,
+  getSuccessRateDotClass,
+} from '@/features/performance-metrics/lib/format'
+import type { PerfModelSummary } from '@/features/performance-metrics/types'
 import { formatCacheHitRate } from '@/lib/cache-hit-rate'
 import { cn } from '@/lib/utils'
 
-export type ModelPerfBadgeData = {
-  avg_latency_ms: number
-  success_rate: number
-  avg_tps: number
-  cache_hit_rate?: number | null
-  recent_success_rates?: number[]
-}
+export type ModelPerfBadgeData = Omit<PerfModelSummary, 'model_name'>
 
 export interface ModelPerfBadgeProps extends React.HTMLAttributes<HTMLDivElement> {
   perf: ModelPerfBadgeData | undefined
 }
 
-function formatCompactNumber(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return '—'
-  return value > 1 ? String(Math.round(value)) : value.toFixed(1)
-}
-
-function formatCompactLatency(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '—'
-  if (ms >= 1_000) return `${formatCompactNumber(ms / 1_000)}s`
-  return `${formatCompactNumber(ms)}ms`
-}
-
-function formatCompactThroughput(tps: number): string {
-  if (!Number.isFinite(tps) || tps <= 0) return '—'
-  if (tps >= 1_000) return `${formatCompactNumber(tps / 1_000)}Kt`
-  return `${formatCompactNumber(tps)}t`
-}
+const statusSlots = Array.from({ length: 24 }, (_, slot) => slot)
 
 export const ModelPerfBadge = memo(function ModelPerfBadge(
   props: ModelPerfBadgeProps
 ) {
   const { t } = useTranslation()
-
-  if (!props.perf) {
-    return null
-  }
-
-  const { avg_latency_ms, avg_tps, success_rate } = props.perf
-
-  const recentRates =
-    props.perf.recent_success_rates?.filter((rate) => Number.isFinite(rate)) ??
-    []
-  const statusRates =
-    recentRates.length > 0 ? recentRates.slice(-3) : [success_rate]
-  const statusSlots = ['oldest', 'previous', 'latest']
-  const statusBars = [
-    ...Array(Math.max(0, 3 - statusRates.length)).fill(null),
-    ...statusRates,
-  ].slice(-3)
+  const { perf } = props
+  const latency = formatLatency(perf?.avg_latency_ms ?? 0)
+  const throughput = formatThroughput(perf?.avg_tps ?? 0).replace(' t/s', 't/s')
+  const success = perf?.success_rate
+  const cache = formatCacheHitRate(perf?.cache_hit_rate)
+  const rates = (perf?.recent_success_rates ?? [])
+    .filter((rate) => Number.isFinite(rate) && rate >= 0 && rate <= 100)
+    .slice(-statusSlots.length)
+  const statusLabel = rates.length
+    ? t('Success rate')
+    : t('No performance data available')
 
   return (
     <div
+      aria-label={t('Performance metrics for the last 24 hours')}
       className={cn(
-        'flex items-start justify-between gap-2 tabular-nums',
+        'flex w-full min-w-0 items-center justify-between gap-1 @min-[335px]/perf:gap-3',
         props.className
       )}
     >
-      <div title={t('Average latency')} className='min-w-0'>
-        <div className='text-muted-foreground truncate text-xs leading-4'>
-          {t('Latency short')}
+      <dl className='flex min-w-0 items-start gap-1.5 text-xs tabular-nums @min-[282px]/perf:gap-2 @min-[310px]/perf:gap-3 @min-[370px]/perf:gap-5'>
+        <div className='w-[76px] shrink-0 @min-[325px]/perf:w-24'>
+          <dt
+            title={t('Success rate')}
+            className='text-muted-foreground flex items-center justify-between gap-1 text-[11px] leading-4'
+          >
+            <span className='truncate'>{t('Status')}</span>
+            <span className='font-mono'>
+              {success != null &&
+              Number.isFinite(success) &&
+              success >= 0 &&
+              success <= 100
+                ? `${success.toFixed(2)}%`
+                : '—'}
+            </span>
+          </dt>
+          <dd
+            role='img'
+            aria-label={statusLabel}
+            title={statusLabel}
+            className='mt-1 flex h-3 w-full items-center gap-px'
+          >
+            {rates.length ? (
+              rates.map((rate, index) => (
+                <span
+                  key={statusSlots[index]}
+                  aria-hidden
+                  className={cn(
+                    'h-full max-w-[3px] min-w-0 flex-1 rounded-xs',
+                    getSuccessRateDotClass(rate)
+                  )}
+                />
+              ))
+            ) : (
+              <span className='text-muted-foreground'>—</span>
+            )}
+          </dd>
         </div>
-        <div className='text-foreground mt-1 font-mono text-sm leading-5 font-medium whitespace-nowrap'>
-          {formatCompactLatency(avg_latency_ms)}
+        <div title={t('Average latency')}>
+          <dt className='text-muted-foreground text-[11px] leading-4'>
+            {t('Latency short')}
+          </dt>
+          <dd className='mt-1 font-mono whitespace-nowrap'>{latency}</dd>
         </div>
-      </div>
-      <div title={t('Throughput')} className='min-w-0'>
-        <div className='text-muted-foreground truncate text-xs leading-4'>
-          {t('Throughput short')}
+        <div title={t('Throughput')}>
+          <dt className='text-muted-foreground text-[11px] leading-4'>
+            {t('Throughput short')}
+          </dt>
+          <dd className='mt-1 font-mono whitespace-nowrap'>{throughput}</dd>
         </div>
-        <div className='text-foreground mt-1 font-mono text-sm leading-5 font-medium whitespace-nowrap'>
-          {formatCompactThroughput(avg_tps)}
-        </div>
-      </div>
-      <div title={t('Cache hit rate (last 24h)')} className='min-w-0'>
-        <div className='text-muted-foreground truncate text-xs leading-4'>
-          {t('Cache rate')}
-        </div>
-        <div className='mt-1 font-mono text-sm leading-5 font-semibold whitespace-nowrap text-teal-700 dark:text-teal-300'>
-          {formatCacheHitRate(props.perf.cache_hit_rate)}
-        </div>
-      </div>
-      <div
-        title={`${t('Success rate')}: ${success_rate.toFixed(1)}%`}
-        className='min-w-0'
-      >
-        <div className='text-muted-foreground truncate text-xs leading-4'>
-          {t('Status short')}
-        </div>
-        <div className='mt-1 flex h-5 items-center justify-center gap-0.5'>
-          {statusBars.map((rate, index) => (
-            <span
-              key={statusSlots[index]}
-              className={cn(
-                'w-1 rounded-full',
-                index === 0 && 'h-2',
-                index === 1 && 'h-2.5',
-                index === 2 && 'h-3',
-                rate == null && index === 0 && 'bg-muted-foreground/10',
-                rate == null && index !== 0 && 'bg-muted-foreground/15',
-                rate != null && getSuccessRateDotClass(rate)
-              )}
-            />
-          ))}
-        </div>
-      </div>
+        {cache !== '—' && (
+          <div title={t('Cache hit rate (last 24h)')}>
+            <dt className='text-muted-foreground text-[11px] leading-4'>
+              {t('Cache rate')}
+            </dt>
+            <dd className='mt-1 font-mono whitespace-nowrap'>{cache}</dd>
+          </div>
+        )}
+      </dl>
+      {props.children}
     </div>
   )
 })

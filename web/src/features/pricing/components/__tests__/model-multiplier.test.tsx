@@ -31,6 +31,8 @@ it('shows the discounted price and its original on the card, with a keyboard acc
   expect(screen.getByText('$6').tagName).toBe('S')
   expect(screen.getByText('$9')).toBeVisible()
   await user.tab()
+  expect(screen.getByRole('button', { name: 'Copy model name' })).toHaveFocus()
+  await user.tab()
   expect(
     screen.getByRole('button', { name: /Extra model multiplier.*×0.5/ })
   ).toHaveFocus()
