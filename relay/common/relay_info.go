@@ -202,6 +202,7 @@ type RelayInfo struct {
 	BillingRequestInput      *billingexpr.RequestInput
 	BillingRequestDiagnostic *BillingRequestDiagnostic
 	CodexBilling             *CodexBillingObservation
+	ResponsesHistory         *ResponsesHistoryCounts
 
 	Request dto.Request
 
@@ -1129,4 +1130,12 @@ type OriginTaskRef struct {
 	Action         string
 	Status         string
 	Data           []byte
+}
+
+// ResponsesHistoryCounts contains only envelope sizes for authenticated
+// gateway diagnostics. No message content or stable identifiers are retained.
+type ResponsesHistoryCounts struct {
+	Received    int  `json:"received"`
+	Forwarded   int  `json:"forwarded"`
+	PassThrough bool `json:"pass_through"`
 }

@@ -99,6 +99,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 
 	adminInfo := make(map[string]interface{})
+	if relayInfo.ResponsesHistory != nil {
+		adminInfo["responses_history"] = relayInfo.ResponsesHistory
+	}
 	logTurnReasoning(relayInfo, other, adminInfo)
 	if renewal := common.WindowRenewalForRequest(ctx); renewal != nil {
 		adminInfo["window_renewal"] = *renewal

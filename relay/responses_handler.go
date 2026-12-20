@@ -29,6 +29,7 @@ import (
 func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 	info.RuntimeHeadersOverride = nil
+	info.ResponsesHistory = nil
 	info.UseRuntimeHeadersOverride = false
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
 		!common.IsResponsesCompactAPIType(info.ApiType) {
@@ -94,6 +95,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	}
 	adaptor.Init(info)
 	var requestBody io.Reader
+	trackHistory := relaychannel.IsCodex2APIPolicyDestination(info.ChannelBaseUrl, info.ApiKey)
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
@@ -109,6 +111,9 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 		if pluginErr := requestplugin.PassThrough(c, info, storage); pluginErr != nil {
 			return pluginErr
+		}
+		if trackHistory {
+			info.ResponsesHistory = responsesHistoryCounts(responsesReq.Input, nil, true)
 		}
 		requestBody = common.ReaderOnly(storage)
 	} else {
@@ -142,6 +147,9 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 			return pluginErr
 		}
 
+		if trackHistory {
+			info.ResponsesHistory = responsesHistoryCounts(responsesReq.Input, jsonData, false)
+		}
 		logger.LogDebug(c, "requestBody: %s", jsonData)
 		body, size, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {
@@ -243,4 +251,25 @@ func ConsumeResponsesQuota(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 		return
 	}
 	service.PostTextConsumeQuota(c, info, usage, nil)
+}
+
+// Count arrays in place. A raw passthrough never needs a second body read.
+func responsesHistoryCounts(input, wire []byte, pass bool) *relaycommon.ResponsesHistoryCounts {
+	if len(input) == 0 {
+		return nil
+	}
+	count := gjson.GetBytes(input, "#")
+	if count.Type != gjson.Number {
+		return nil
+	}
+	received := int(count.Int())
+	sent := received
+	if !pass {
+		actual := gjson.GetBytes(wire, "input.#")
+		if actual.Type != gjson.Number {
+			return nil
+		}
+		sent = int(actual.Int())
+	}
+	return &relaycommon.ResponsesHistoryCounts{Received: received, Forwarded: sent, PassThrough: pass}
 }
