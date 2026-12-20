@@ -98,3 +98,15 @@ func assistantMessageWithTool(content string, id string, name string, args strin
 	})
 	return msg
 }
+
+func TestChatConversionPreservesCachePurpose(t *testing.T) {
+	for _, key := range []string{"", "custom/key", "with\"quotes"} {
+		out, err := ChatCompletionsRequestToResponsesRequest(&dto.GeneralOpenAIRequest{Model: "gpt-test", Messages: []dto.Message{{Role: "user", Content: "hello"}}, PromptCacheKey: key})
+		require.NoError(t, err)
+		if key == "" {
+			assert.Empty(t, out.PromptCacheKey)
+			continue
+		}
+		assert.Equal(t, key, gjson.ParseBytes(out.PromptCacheKey).Str)
+	}
+}

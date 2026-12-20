@@ -389,6 +389,12 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 		EnableThinking:    req.EnableThinking,
 		ThinkingBudget:    req.ThinkingBudget,
 	}
+	if req.PromptCacheKey != "" {
+		out.PromptCacheKey, err = kitutil.Marshal(req.PromptCacheKey)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if req.MaxTokens != nil || req.MaxCompletionTokens != nil {
 		out.MaxOutputTokens = lo.ToPtr(maxOutputTokens)
 	}
