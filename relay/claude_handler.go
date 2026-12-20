@@ -23,7 +23,18 @@ import (
 )
 
 func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
-
+	// A retry may switch between native Messages and a Chat adaptor. Neither
+	// conversion metadata nor a failed attempt's stream state describes the new one.
+	if info.RetryIndex > 0 || info.LastError != nil {
+		info.IsStream = info.Request != nil && info.Request.IsStream(c.Request)
+		info.RequestConversionChain = []types.RelayFormat{info.RelayFormat}
+		info.FinalRequestRelayFormat = ""
+		info.SendResponseCount = 0
+		info.ClaudeConvertInfo = &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone}
+		info.StreamStatus = nil
+		info.UsagePendingReview = false
+		info.EmptyUpstreamResponse = false
+	}
 	info.InitChannelMeta(c)
 
 	claudeReq, ok := info.Request.(*dto.ClaudeRequest)

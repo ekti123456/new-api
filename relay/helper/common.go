@@ -72,19 +72,11 @@ func SetEventStreamHeaders(c *gin.Context) {
 }
 
 func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
-	if requestContextDone(c) {
-		return nil
-	}
-
 	jsonData, err := common.Marshal(resp)
 	if err != nil {
-		common.SysError("error marshalling stream response: " + err.Error())
-	} else {
-		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-		c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonData)})
+		return fmt.Errorf("marshal Claude stream response: %w", err)
 	}
-	_ = FlushWriter(c)
-	return nil
+	return writeNamedEvent(c, resp.Type, string(jsonData))
 }
 
 func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
@@ -98,6 +90,10 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
+	return writeNamedEvent(c, resp.Type, data)
+}
+
+func writeNamedEvent(c *gin.Context, event, data string) error {
 	if c == nil || c.Writer == nil {
 		return errors.New("context or writer is nil")
 	}
@@ -106,10 +102,10 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 	}
 
 	SetEventStreamHeaders(c)
-	if strings.ContainsAny(resp.Type, "\r\n") {
+	if strings.ContainsAny(event, "\r\n") {
 		return errors.New("invalid response event name")
 	}
-	name := "event: " + resp.Type + "\n"
+	name := "event: " + event + "\n"
 	if n, err := c.Writer.WriteString(name); err != nil {
 		return fmt.Errorf("write response event: %w", err)
 	} else if n != len(name) {

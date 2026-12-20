@@ -60,6 +60,8 @@ type ClaudeConvertInfo struct {
 
 	ToolCallBaseIndex      int
 	ToolCallMaxIndexOffset int
+	// Map upstream tool indices to the contiguous blocks actually opened.
+	ToolCallBlocks map[int]int `json:"-"`
 }
 
 const (

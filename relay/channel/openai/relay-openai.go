@@ -104,6 +104,22 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	return helper.ObjectData(c, lastStreamResponse)
 }
 
+// Messages body passthrough skips request conversion, even though the OpenAI
+// adaptor calls Chat Completions. Only a validated upstream receipt can resolve
+// this ambiguity. Keep the client format and the outbound request untouched.
+func recordChatReceiptFormat(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) {
+	if info.RelayFormat != types.RelayFormatClaude || info.GetChannelType() != constant.ChannelTypeOpenAI ||
+		info.GetFinalRequestRelayFormat() != types.RelayFormatClaude || usage == nil ||
+		info.UsagePendingReview || info.EmptyUpstreamResponse || common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens) {
+		return
+	}
+	if usage.BillingUsage != nil || usage.UsageSemantic != "" || usage.UsageSource != "" ||
+		usage.ClaudeCacheCreation5mTokens != 0 || usage.ClaudeCacheCreation1hTokens != 0 {
+		return
+	}
+	info.FinalRequestRelayFormat = types.RelayFormatOpenAI
+}
+
 func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -119,6 +135,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var fingerprint string
 	model := info.UpstreamModelName
 	final := chatReceipt{info: info}
+	var messages *relayconvert.ResponseStreamState
+	estimateMessages := false
+	if info.RelayFormat == types.RelayFormatClaude {
+		state, err := relayconvert.NewResponseStreamState(types.RelayFormatOpenAI, types.RelayFormatClaude, relayconvert.ResponseStreamOptions{Model: model})
+		if err != nil {
+			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+		}
+		messages = state
+		estimateMessages = !requiresFinalUsage(info)
+	}
 	failure := scanOpenAIStream(c, resp, info, func(data string, sr *helper.StreamResult) {
 		chunk := final.observe(data, false)
 		if chunk == nil || final.failed {
@@ -132,6 +158,32 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 		if v := chunk.GetSystemFingerprint(); v != "" {
 			fingerprint = v
+		}
+		if messages != nil {
+			if len(chunk.Choices) == 0 {
+				return
+			}
+			// Do not let a provisional count or finish_reason close Messages
+			// before the scanner has checked the receipt and [DONE]. Deliver
+			// every content delta now, including one on the finish frame.
+			if estimateMessages {
+				_ = ProcessStreamResponse(*chunk, &text, &tools)
+			}
+			if reason := chunk.Choices[0].FinishReason; reason != nil && *reason != "" {
+				info.EnsureClaudeConvertInfo().FinishReason = *reason
+				chunk.Choices[0].FinishReason = nil
+			}
+			chunk.Usage = nil
+			events, err := relayconvert.ConvertStreamResponseChunk(c, info, messages, chunk)
+			if err != nil {
+				sr.Stop(err)
+				return
+			}
+			if err := writeMessagesEvents(c, events); err != nil {
+				info.StreamStatus.RecordTerminalWrite(err)
+				sr.ClientGone(err)
+			}
+			return
 		}
 		if chunk.Usage != nil {
 			if final.usage == chunk.Usage && len(chunk.Choices) == 0 {
@@ -172,6 +224,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	usage, complete, gone := final.finish()
+	// A verified receipt can survive a later EOF or a downstream disconnect.
+	recordChatReceiptFormat(c, info, final.usage)
 	if gone {
 		return usage, nil
 	}
@@ -185,6 +239,23 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.StreamStatus.SetUsageSource("estimated")
 	}
 	defer helper.BeginStreamWrite(c)()
+	if messages != nil {
+		if !info.UsagePendingReview {
+			info.EnsureClaudeConvertInfo().Usage = usage
+		}
+		events, err := relayconvert.FinalizeStreamResponse(c, info, messages)
+		if err != nil || len(events) == 0 {
+			info.StreamStatus.RecordError("missing Messages terminal")
+			return writeInterruptedChat(c, info, usage)
+		}
+		info.StreamStatus.ObserveTerminal("chat.completion.done", "completed", "")
+		writeErr := writeMessagesEvents(c, events)
+		info.StreamStatus.RecordTerminalWrite(writeErr)
+		if writeErr != nil && final.usage == nil {
+			return service.PendingUsageReview(info), nil
+		}
+		return usage, nil
+	}
 	if info.RelayFormat != types.RelayFormatOpenAI {
 		if last != "" {
 			HandleFinalResponse(c, info, last, final.id, created, model, fingerprint, usage, final.usage != nil)
@@ -210,6 +281,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		return service.PendingUsageReview(info), nil
 	}
 	return usage, nil
+}
+
+func writeMessagesEvents(c *gin.Context, events []relayconvert.ResponseResult) error {
+	for _, event := range events {
+		msg, ok := event.Value.(*dto.ClaudeResponse)
+		if !ok || msg == nil {
+			return fmt.Errorf("unexpected Messages event %T", event.Value)
+		}
+		if err := helper.ClaudeData(c, *msg); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -287,6 +371,8 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		applyUsagePostProcessing(info, &simpleResponse.Usage, responseBody)
 		if simpleResponse.Usage.PromptTokensDetails.CachedTokens < 0 || simpleResponse.Usage.PromptTokensDetails.CachedTokens > simpleResponse.Usage.PromptTokens {
 			simpleResponse.Usage = *service.PendingUsageReview(info)
+		} else {
+			recordChatReceiptFormat(c, info, &simpleResponse.Usage)
 		}
 	}
 

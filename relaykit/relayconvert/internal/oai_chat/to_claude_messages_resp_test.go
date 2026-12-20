@@ -217,3 +217,62 @@ func TestNormalizeCacheCreationSplit(t *testing.T) {
 func ptr[T any](value T) *T {
 	return &value
 }
+
+// Parallel calls can be interleaved and upstream indices need not be dense.
+// Only blocks opened by the converter may receive a delta or a stop.
+func TestParallelToolsFromFirstFrameStayPaired(t *testing.T) {
+	info := &convmeta.Values{}
+	feed := func(choice dto.ChatCompletionsStreamResponseChoice, usage *dto.Usage) []*dto.ClaudeResponse {
+		info.IncrSendResponseCount()
+		return StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+			Id: "synthetic", Choices: []dto.ChatCompletionsStreamResponseChoice{choice}, Usage: usage,
+		}, info)
+	}
+	first := dto.ChatCompletionsStreamResponseChoice{}
+	first.Delta.ToolCalls = []dto.ToolCallResponse{
+		{Index: ptr(17), ID: "first", Function: dto.FunctionResponse{Name: "lookup", Arguments: `{"n":`}},
+		{Index: ptr(3), ID: "second", Function: dto.FunctionResponse{Name: "fetch", Arguments: `{"q":`}},
+	}
+	next := dto.ChatCompletionsStreamResponseChoice{FinishReason: ptr("tool_calls")}
+	next.Delta.ToolCalls = []dto.ToolCallResponse{
+		{Index: ptr(3), Function: dto.FunctionResponse{Arguments: `"ok"}`}},
+		{Index: ptr(17), Function: dto.FunctionResponse{Arguments: `42}`}},
+	}
+	events := feed(first, nil)
+	events = append(events, feed(next, nil)...)
+	require.Len(t, events, 7)
+	require.Equal(t, "message_start", events[0].Type)
+	ids := map[int]string{}
+	args := map[string]string{}
+	for _, ev := range events[1:] {
+		switch ev.Type {
+		case "content_block_start":
+			require.NotContains(t, ids, ev.GetIndex())
+			ids[ev.GetIndex()] = ev.ContentBlock.Id
+		case "content_block_delta":
+			id, ok := ids[ev.GetIndex()]
+			require.True(t, ok)
+			require.NotNil(t, ev.Delta.PartialJson)
+			args[id] += *ev.Delta.PartialJson
+		default:
+			t.Fatalf("premature event %s", ev.Type)
+		}
+	}
+	assert.Equal(t, map[int]string{0: "first", 1: "second"}, ids)
+	assert.Equal(t, map[string]string{"first": `{"n":42}`, "second": `{"q":"ok"}`}, args)
+
+	info.IncrSendResponseCount()
+	receipt := &dto.ChatCompletionsStreamResponse{Id: "synthetic", Usage: &dto.Usage{PromptTokens: 17, CompletionTokens: 2, TotalTokens: 19}}
+	last := StreamResponseOpenAI2Claude(receipt, info)
+	require.Len(t, last, 4)
+	for i := 0; i < 2; i++ {
+		assert.Equal(t, "content_block_stop", last[i].Type)
+		assert.Equal(t, i, last[i].GetIndex())
+	}
+	assert.Equal(t, "message_delta", last[2].Type)
+	require.NotNil(t, last[2].Delta.StopReason)
+	assert.Equal(t, "tool_use", *last[2].Delta.StopReason)
+	assert.Equal(t, "message_stop", last[3].Type)
+	require.Empty(t, StreamResponseOpenAI2Claude(receipt, info))
+	require.Empty(t, FinalizeStreamResponseOpenAI2Claude(info))
+}

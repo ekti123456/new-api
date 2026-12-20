@@ -1066,6 +1066,16 @@ var channelAffinityUsageCacheStatsLocks [64]sync.Mutex
 
 // ObserveChannelAffinityUsageCacheByRelayFormat records usage cache stats with a stable rate mode derived from relay format.
 func ObserveChannelAffinityUsageCacheByRelayFormat(c *gin.Context, usage *dto.Usage, relayFormat types.RelayFormat) {
+	// A billing snapshot may describe another protocol than the request.
+	// Use the same denominator as settlement when the receipt is explicit.
+	if usage != nil {
+		switch usage.UsageSemantic {
+		case dto.BillingUsageSemanticOpenAI:
+			relayFormat = types.RelayFormatOpenAI
+		case dto.BillingUsageSemanticAnthropic:
+			relayFormat = types.RelayFormatClaude
+		}
+	}
 	ObserveChannelAffinityUsageCacheFromContext(c, usage, cachedTokenRateModeByRelayFormat(relayFormat))
 }
 
