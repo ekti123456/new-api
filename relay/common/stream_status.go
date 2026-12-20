@@ -199,7 +199,7 @@ func (s *StreamStatus) CompletedChatTurn() bool {
 	switch s.delivery.TerminalEvent {
 	case "":
 		return s.EndReason == StreamEndReasonDone
-	case "response.completed", "response.done":
+	case "response.completed", "response.done", "chat.completion.done":
 		return s.delivery.TerminalWrite == "flushed" &&
 			(s.delivery.ResponseStatus == "" || s.delivery.ResponseStatus == "completed")
 	default:

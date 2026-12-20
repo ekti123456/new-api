@@ -42,6 +42,8 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	// Validate and normalize aliases before creating the Chat receipt.
+	pending := service.ResponsesJSONPending(&responsesResp, body) || responsesResp.Usage == nil && requiresFinalUsage(info)
 	chatResult, err := relayconvert.ConvertResponse(c, info, types.RelayFormatOpenAI, &responsesResp)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
@@ -55,7 +57,7 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	usage := chatResult.Usage
 
-	if service.ResponsesJSONPending(&responsesResp, body) {
+	if pending {
 		usage = service.PendingUsageReview(info)
 		chatResp.Usage = *usage
 	} else if responsesResp.Usage == nil {
@@ -89,7 +91,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
-	final := streamFinalUsage{info: info}
+	final := newStreamFinalUsage(info)
 	var finalResponse *dto.OpenAIResponsesResponse
 	var streamErr *types.NewAPIError
 
@@ -118,8 +120,10 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			break
 		}
+		if accepted, _ := final.observeResponses(&streamResp, data); !accepted {
+			continue
+		}
 		accumulator.ProcessEvent(&streamResp)
-		final.observeResponses(&streamResp, data)
 		switch streamResp.Type {
 		case "response.completed", "response.done", "response.incomplete":
 			finalResponse = streamResp.Response
@@ -278,7 +282,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	}
 
-	final := streamFinalUsage{info: info}
+	final := newStreamFinalUsage(info)
 	if failure := scanOpenAIStream(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			sr.Stop(streamErr)
@@ -292,7 +296,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
-		final.observeResponses(&streamResp, data)
+		if accepted, _ := final.observeResponses(&streamResp, data); !accepted {
+			return
+		}
 		switch streamResp.Type {
 		case "error", "response.error", "response.failed", "response.cancelled", "response.canceled":
 			streamErr = responsesStreamFailure(&streamResp, data)

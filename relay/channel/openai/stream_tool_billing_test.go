@@ -1,6 +1,8 @@
 package openai
 
 import (
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +11,11 @@ import (
 
 func TestCollectStreamFunctionCallNamesDedupesSameIndex(t *testing.T) {
 	var calls streamFunctionCalls
+	observe := func(data string) {
+		var frame dto.ChatCompletionsStreamResponse
+		require.NoError(t, common.UnmarshalJsonStr(data, &frame))
+		calls.add(&frame)
+	}
 
 	chunks := []string{
 		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"get_weather","arguments":""}}]}}]}`,
@@ -18,14 +25,14 @@ func TestCollectStreamFunctionCallNamesDedupesSameIndex(t *testing.T) {
 		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{}"}}]}}]}`,
 	}
 	for _, chunk := range chunks {
-		calls.observe(chunk)
+		observe(chunk)
 	}
 
 	names := calls.names(false)
 	require.Len(t, names, 2)
 	assert.Equal(t, []string{"get_weather", "get_time"}, names)
 	assert.Empty(t, calls.names(true), "partial tool names must not incur pending-review fees")
-	calls.observe(`{"choices":[{"index":1,"delta":{"tool_calls":[{"function":{"name":"partial"}}]}}]}`)
-	calls.observe(`{"choices":[{"index":0,"finish_reason":"tool_calls","delta":{}}]}`)
+	observe(`{"choices":[{"index":1,"delta":{"tool_calls":[{"function":{"name":"partial"}}]}}]}`)
+	observe(`{"choices":[{"index":0,"finish_reason":"tool_calls","delta":{}}]}`)
 	assert.Equal(t, []string{"get_weather", "get_time"}, calls.names(true))
 }

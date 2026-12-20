@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -18,6 +19,8 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
@@ -109,158 +112,103 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	defer service.CloseResponseBodyGracefully(resp)
 
+	var text strings.Builder
+	var tools int
+	var last, receiptData string
+	var created int64
+	var fingerprint string
 	model := info.UpstreamModelName
-	var responseId string
-	var createAt int64 = 0
-	var systemFingerprint string
-	var containStreamUsage bool
-	var responseTextBuilder strings.Builder
-	var toolCount int
-	var usage = &dto.Usage{}
-	var lastStreamData string
-	var secondLastStreamData string // 存储倒数第二个stream data，用于音频模型
-	var calls streamFunctionCalls
-
-	// 检查是否为音频模型
-	isAudioModel := strings.Contains(strings.ToLower(model), "audio")
-
-	final := streamFinalUsage{info: info}
-	if failure := scanOpenAIStream(c, resp, info, func(data string, sr *helper.StreamResult) {
-		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-				if c.Request.Context().Err() != nil {
-					sr.ClientGone(err)
-				} else {
-					common.SysLog("error handling stream format: " + err.Error())
-					sr.Error(err)
-				}
+	final := chatReceipt{info: info}
+	failure := scanOpenAIStream(c, resp, info, func(data string, sr *helper.StreamResult) {
+		chunk := final.observe(data, false)
+		if chunk == nil || final.failed {
+			return
+		}
+		if chunk.Model != "" {
+			model = chunk.Model
+		}
+		if chunk.Created != 0 {
+			created = chunk.Created
+		}
+		if v := chunk.GetSystemFingerprint(); v != "" {
+			fingerprint = v
+		}
+		if chunk.Usage != nil {
+			if final.usage == chunk.Usage && len(chunk.Choices) == 0 {
+				receiptData = data
+			}
+			if len(chunk.Choices) == 0 {
+				return
+			}
+			// Forward the choice now. The final receipt is emitted once, after
+			// checking the remaining tail, respecting include_usage=false.
+			trimmed, err := sjson.Delete(data, "usage")
+			if err != nil {
+				final.reject("invalid chat usage envelope")
+				return
+			}
+			data = trimmed
+		}
+		if info.RelayMode == relayconstant.RelayModeChatCompletions {
+			_ = ProcessStreamResponse(*chunk, &text, &tools)
+		} else if err := processTokenData(info.RelayMode, data, &text, &tools); err != nil {
+			sr.Error(err)
+			return
+		}
+		if info.RelayFormat != types.RelayFormatOpenAI {
+			// Other format converters consume the final finish frame separately.
+			data, last = last, data
+			if data == "" {
+				return
 			}
 		}
-		if len(data) > 0 {
-			// 对音频模型，保存倒数第二个stream data
-			if isAudioModel && lastStreamData != "" {
-				secondLastStreamData = lastStreamData
-			}
-
-			lastStreamData = data
-			chunk := calls.observe(data)
-			final.observeChat(chunk, data)
-			if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount); err != nil {
-				logger.LogError(c, "error processing stream token data: "+err.Error())
-				sr.Error(err)
-			}
+		if err := HandleStreamFormat(c, info, data, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+			info.StreamStatus.RecordTerminalWrite(err)
+			sr.ClientGone(err)
 		}
-	}, final.readChat); failure != nil {
+	}, final.readAfterCancel)
+	if failure != nil {
 		return nil, failure
 	}
 
-	disconnected, gone := final.disconnectedUsage()
-	for _, name := range calls.names(info.UsagePendingReview) {
-		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
-	}
+	usage, complete, gone := final.finish()
 	if gone {
-		return disconnected, nil
+		return usage, nil
 	}
-
-	// 对音频模型，从倒数第二个stream data中提取usage信息
-	if isAudioModel && secondLastStreamData != "" {
-		var streamResp struct {
-			Usage *dto.Usage `json:"usage"`
+	if !complete {
+		return writeInterruptedChat(c, info, usage)
+	}
+	if usage == nil {
+		usage = service.ResponseText2Usage(c, text.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		usage.CompletionTokens += tools * 7
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		info.StreamStatus.SetUsageSource("estimated")
+	}
+	if info.RelayFormat != types.RelayFormatOpenAI {
+		if last != "" {
+			HandleFinalResponse(c, info, last, final.id, created, model, fingerprint, usage, final.usage != nil)
 		}
-		err := common.Unmarshal([]byte(secondLastStreamData), &streamResp)
-		if err == nil && streamResp.Usage != nil && service.ValidUsage(streamResp.Usage) {
-			usage = streamResp.Usage
-			containStreamUsage = true
-
-			if common.DebugEnabled {
-				logger.LogDebug(c, "Audio model usage extracted from second last SSE: PromptTokens=%d, CompletionTokens=%d, TotalTokens=%d, InputTokens=%d, OutputTokens=%d",
-					usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens,
-					usage.InputTokens, usage.OutputTokens)
-			}
-		}
+		return usage, nil
 	}
-
-	// 处理最后的响应
-	shouldSendLastResp := true
-	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
-		&containStreamUsage, info, &shouldSendLastResp); err != nil {
-		logger.LogError(c, fmt.Sprintf("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
-	}
-
-	if info.RelayFormat == types.RelayFormatOpenAI {
-		if shouldSendLastResp {
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+	info.StreamStatus.ObserveTerminal("chat.completion.done", "completed", "")
+	var writeErr error
+	if info.ShouldIncludeUsage && !info.UsagePendingReview {
+		if receiptData != "" {
+			writeErr = sendStreamData(c, info, receiptData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+		} else {
+			response := helper.GenerateFinalUsageResponse(final.id, created, model, *usage)
+			response.SetSystemFingerprint(fingerprint)
+			writeErr = helper.ObjectData(c, response)
 		}
 	}
-
-	if !containStreamUsage && final.usage != nil {
-		// Explicit zeroes and a standalone usage chunk before a trailing
-		// metadata event are still authoritative.
-		usage, containStreamUsage = final.usage, true
+	if writeErr == nil {
+		writeErr = helper.StringData(c, "[DONE]")
 	}
-	if !containStreamUsage {
-		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		usage.CompletionTokens += toolCount * 7
+	info.StreamStatus.RecordTerminalWrite(writeErr)
+	if writeErr != nil && final.usage == nil {
+		return service.PendingUsageReview(info), nil
 	}
-
-	applyUsagePostProcessing(info, usage, common.StringToByteSlice(lastStreamData))
-
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
-
 	return usage, nil
-}
-
-type streamFunctionCalls struct {
-	seen     map[[2]int]bool
-	byChoice map[int][]string
-	finished map[int]bool
-}
-
-func (calls *streamFunctionCalls) observe(data string) *dto.ChatCompletionsStreamResponse {
-	var chunk dto.ChatCompletionsStreamResponse
-	if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
-		return nil
-	}
-	for _, choice := range chunk.Choices {
-		for i, tc := range choice.Delta.ToolCalls {
-			if tc.Function.Name == "" {
-				continue
-			}
-			if calls.seen == nil {
-				calls.seen = make(map[[2]int]bool)
-				calls.byChoice = make(map[int][]string)
-				calls.finished = make(map[int]bool)
-			}
-			index := i
-			if tc.Index != nil {
-				index = *tc.Index
-			}
-			key := [2]int{choice.Index, index}
-			if !calls.seen[key] {
-				calls.seen[key] = true
-				calls.byChoice[choice.Index] = append(calls.byChoice[choice.Index], tc.Function.Name)
-			}
-		}
-		if calls.finished != nil && choice.FinishReason != nil {
-			switch *choice.FinishReason {
-			case "tool_calls", "function_call", "stop":
-				calls.finished[choice.Index] = true
-			}
-		}
-	}
-	return &chunk
-}
-
-func (calls *streamFunctionCalls) names(confirmedOnly bool) []string {
-	var names []string
-	for index, list := range calls.byChoice {
-		// A function name often arrives before its arguments. In a pending
-		// settlement it is not evidence that a tool call was completed.
-		if !confirmedOnly || calls.finished[index] {
-			names = append(names, list...)
-		}
-	}
-	return names
 }
 
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -305,7 +253,13 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	for _, choice := range simpleResponse.Choices {
+		if choice.FinishReason == "length" || choice.FinishReason == constant.FinishReasonContentFilter {
+			continue
+		}
 		for _, tc := range choice.Message.ParseToolCalls() {
+			if !gjson.Valid(tc.Function.Arguments) {
+				continue
+			}
 			info.CountBillableToolCall(dto.BuildInCallFunctionCall, tc.Function.Name)
 		}
 	}
@@ -316,27 +270,30 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	usageModified := false
-	if simpleResponse.Usage.PromptTokens == 0 {
-		completionTokens := simpleResponse.Usage.CompletionTokens
-		if completionTokens == 0 {
-			for _, choice := range simpleResponse.Choices {
-				ctkm := service.CountTextToken(choice.Message.StringContent()+choice.Message.GetReasoningContent(), info.UpstreamModelName)
-				completionTokens += ctkm
-			}
+	rawUsage := gjson.GetBytes(responseBody, "usage")
+	if !rawUsage.Exists() && !requiresFinalUsage(info) {
+		var text strings.Builder
+		for _, choice := range simpleResponse.Choices {
+			text.WriteString(choice.Message.StringContent())
+			text.WriteString(choice.Message.GetReasoningContent())
 		}
-		simpleResponse.Usage = dto.Usage{
-			PromptTokens:     info.GetEstimatePromptTokens(),
-			CompletionTokens: completionTokens,
-			TotalTokens:      info.GetEstimatePromptTokens() + completionTokens,
-		}
+		simpleResponse.Usage = *service.ResponseText2Usage(c, text.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usageModified = true
+	} else if !service.NormalizeOpenAIReceipt(rawUsage, &simpleResponse.Usage, false) {
+		simpleResponse.Usage = *service.PendingUsageReview(info)
+	} else {
+		usageModified = !rawUsage.Get("prompt_tokens").Exists() || !rawUsage.Get("completion_tokens").Exists()
+		applyUsagePostProcessing(info, &simpleResponse.Usage, responseBody)
+		if simpleResponse.Usage.PromptTokensDetails.CachedTokens < 0 || simpleResponse.Usage.PromptTokensDetails.CachedTokens > simpleResponse.Usage.PromptTokens {
+			simpleResponse.Usage = *service.PendingUsageReview(info)
+		}
 	}
-
-	applyUsagePostProcessing(info, &simpleResponse.Usage, responseBody)
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
-		if usageModified {
+		if info.UsagePendingReview {
+			responseBody, _ = sjson.DeleteBytes(responseBody, "usage")
+		} else if usageModified {
 			var bodyMap map[string]interface{}
 			err = common.Unmarshal(responseBody, &bodyMap)
 			if err != nil {
@@ -345,7 +302,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 			bodyMap["usage"] = simpleResponse.Usage
 			responseBody, _ = common.Marshal(bodyMap)
 		}
-		if forceFormat {
+		if forceFormat && !info.UsagePendingReview {
 			responseBody, err = common.Marshal(simpleResponse)
 			if err != nil {
 				return nil, types.NewError(err, types.ErrorCodeBadResponseBody)

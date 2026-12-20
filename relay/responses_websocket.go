@@ -474,6 +474,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		defer func() { socket.Finish(); socketErr = socket.Stopped() }()
 	}
 	accumulator := service.NewResponsesUsageAccumulator(info)
+	if s.lockedPolicy != nil {
+		accumulator.RequireReceipt()
+	}
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	c.Set("responses_stream_status", info.StreamStatus)
 	timeout := time.Duration(appconstant.StreamingTimeout) * time.Second
@@ -519,7 +522,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				// A repeated terminal from the previous response must never finish
 				// a subsequent request on this persistent connection.
-				if event.Response != nil && event.Response.ID != "" && event.Response.ID == s.lastResponseID {
+				if s.lastResponseID != "" && (event.ResponseID == s.lastResponseID || event.Response != nil && event.Response.ID == s.lastResponseID) {
 					continue
 				}
 				policyResult := relaychannel.ProcessNewAPIPolicyWebSocketMessage(c, incoming.body)
@@ -563,6 +566,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					}
 					return rejected
 				}
+				if !accumulator.Observe(&event.ResponsesStreamResponse, incoming.body) {
+					continue
+				}
 				if strings.HasPrefix(event.Type, "response.") {
 					if !accepted {
 						// Like HTTP, bind the session only once upstream accepted the request.
@@ -571,15 +577,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					accepted = true
 					if event.Response != nil && event.Response.ID != "" {
 						responseID = event.Response.ID
+					} else if event.ResponseID != "" {
+						responseID = event.ResponseID
 					}
 				}
-				accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 			}
 			switch event.Type {
 			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.error", "response.cancelled", "response.canceled":
-				if event.Response != nil {
-					s.lastResponseID = event.Response.ID
-				}
+				s.lastResponseID = responseID
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 				if socket != nil {
 					if body := socket.Terminal(incoming.body); body != nil {

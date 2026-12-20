@@ -221,6 +221,9 @@ type CompletionsStreamResponse struct {
 }
 
 type Usage struct {
+	// CacheReadUnreported is set only by a receipt parser. It affects cache
+	// statistics, not the token counts used to settle a request.
+	CacheReadUnreported  bool          `json:"-"`
 	PromptTokens         int           `json:"prompt_tokens"`
 	CompletionTokens     int           `json:"completion_tokens"`
 	TotalTokens          int           `json:"total_tokens"`
@@ -384,10 +387,11 @@ const (
 
 // ResponsesStreamResponse 用于处理 /v1/responses 流式响应
 type ResponsesStreamResponse struct {
-	Type     string                   `json:"type"`
-	Response *OpenAIResponsesResponse `json:"response,omitempty"`
-	Delta    string                   `json:"delta,omitempty"`
-	Item     *ResponsesOutput         `json:"item,omitempty"`
+	ResponseID string                   `json:"response_id,omitempty"`
+	Type       string                   `json:"type"`
+	Response   *OpenAIResponsesResponse `json:"response,omitempty"`
+	Delta      string                   `json:"delta,omitempty"`
+	Item       *ResponsesOutput         `json:"item,omitempty"`
 	// - response.function_call_arguments.delta
 	// - response.function_call_arguments.done
 	OutputIndex  *int                           `json:"output_index,omitempty"`

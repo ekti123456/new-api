@@ -1,7 +1,6 @@
 package service
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -22,39 +21,7 @@ func PendingUsageReview(info *relaycommon.RelayInfo) *dto.Usage {
 // ConfirmedResponsesUsage checks that the final receipt independently
 // establishes both counts. Failed and interrupted turns require both fields.
 func ConfirmedResponsesUsage(raw gjson.Result, kind string, response *dto.OpenAIResponsesResponse) bool {
-	if response == nil {
-		return false
-	}
-	usage := response.Usage
-	if usage == nil || !raw.IsObject() || usage.BillingUsage != nil && usage.BillingUsage.Estimated ||
-		strings.EqualFold(strings.TrimSpace(usage.UsageSource), "estimated") {
-		return false
-	}
-	// The typed decoder and the presence check must agree, even if a
-	// malformed receipt repeats a field with a different value.
-	matches := func(field string, n int) bool {
-		v := raw.Get(field)
-		return n >= 0 && v.Type == gjson.Number && v.Raw == strconv.Itoa(n)
-	}
-	if !matches("input_tokens", usage.InputTokens) {
-		return false
-	}
-	if !matches("output_tokens", usage.OutputTokens) {
-		// Successful input-only turns can omit a zero output count. The
-		// upstream must prove that zero with an explicit matching total.
-		if raw.Get("output_tokens").Exists() || usage.OutputTokens != 0 || usage.TotalTokens != usage.InputTokens ||
-			!matches("total_tokens", usage.TotalTokens) || !responsesCompletedNormally(kind, response) {
-			return false
-		}
-	}
-	details := usage.InputTokensDetails
-	if details == nil {
-		return true
-	}
-	if details.CachedTokens < 0 || details.CachedTokens > usage.InputTokens || details.CacheWriteTokens < 0 {
-		return false
-	}
-	return !raw.Get("input_tokens_details.cached_tokens").Exists() || matches("input_tokens_details.cached_tokens", details.CachedTokens)
+	return response != nil && NormalizeOpenAIReceipt(raw, response.Usage, responsesCompletedNormally(kind, response))
 }
 
 // Only normal completions from providers that omit usage may use the
@@ -77,7 +44,7 @@ func responsesCompletedNormally(kind string, r *dto.OpenAIResponsesResponse) boo
 // only when the upstream actually omitted usage.
 func ResponsesJSONPending(r *dto.OpenAIResponsesResponse, body []byte) bool {
 	if r == nil || r.Usage == nil {
-		return !responsesCompletedNormally("response.completed", r)
+		return gjson.GetBytes(body, "usage").Exists() || !responsesCompletedNormally("response.completed", r)
 	}
 	return !ConfirmedResponsesUsage(gjson.GetBytes(body, "usage"), "response.completed", r)
 }
@@ -87,33 +54,70 @@ func ResponsesJSONPending(r *dto.OpenAIResponsesResponse, body []byte) bool {
 // Finish's usage through the normal text billing path, including interrupted
 // streams. Observe and Finish must be called by the same stream owner.
 type ResponsesUsageAccumulator struct {
-	info          *relaycommon.RelayInfo
-	usage         *dto.Usage
-	outputText    strings.Builder
-	imageCounter  relaycommon.ImageGenerationCallCounter
-	terminalSeen  bool
-	responseID    string
-	canEstimate   bool
-	upstreamUsage bool
-	finished      bool
+	info           *relaycommon.RelayInfo
+	usage          *dto.Usage
+	outputText     strings.Builder
+	imageCounter   relaycommon.ImageGenerationCallCounter
+	tools          relaycommon.ResponsesToolReceipts
+	terminalSeen   bool
+	responseID     string
+	canEstimate    bool
+	requireReceipt bool
+	upstreamUsage  bool
+	finished       bool
 }
 
 func NewResponsesUsageAccumulator(info *relaycommon.RelayInfo) *ResponsesUsageAccumulator {
-	return &ResponsesUsageAccumulator{info: info, usage: &dto.Usage{}}
+	return &ResponsesUsageAccumulator{info: info, usage: &dto.Usage{}, requireReceipt: info != nil && info.CodexBilling != nil}
 }
 
-func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, raw []byte) {
-	if a == nil || event == nil || a.finished || a.terminalSeen {
-		return
+// RequireReceipt disables the compatibility estimate on a signed gateway
+// connection, including when an older server did not negotiate frame IDs.
+func (a *ResponsesUsageAccumulator) RequireReceipt() { a.requireReceipt = true }
+
+// AcceptResponseFrame checks both forms of the response ID before forwarding,
+// conversion, tool accounting or terminal processing. Deltas may omit an ID.
+// Signed gateways must identify the receipt once the response has been bound.
+func AcceptResponseFrame(bound *string, event *dto.ResponsesStreamResponse, strict bool) bool {
+	id := event.ResponseID
+	if response := event.Response; response != nil && response.ID != "" {
+		if id != "" && id != response.ID {
+			return false
+		}
+		id = response.ID
 	}
-	if a.responseID == "" && event.Response != nil {
-		a.responseID = event.Response.ID
+	if id != "" {
+		if strings.TrimSpace(id) != id || (*bound != "" && *bound != id) {
+			return false
+		}
+		*bound = id
+	} else if strict && *bound != "" {
+		switch event.Type {
+		case "response.completed", "response.done":
+			return false
+		case "response.failed", "response.error", "error", "response.incomplete", "response.cancelled", "response.canceled":
+			// A bare error may still close a stream, but cannot carry a receipt.
+			return event.Response == nil || event.Response.Usage == nil && len(event.Response.Output) == 0
+		}
+	}
+	return true
+}
+
+// Observe returns false for an unrelated frame. It must not end this turn
+// or advance the persistent socket's last response ID.
+func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, raw []byte) bool {
+	if a == nil || event == nil || a.finished || a.terminalSeen {
+		return false
+	}
+	if !AcceptResponseFrame(&a.responseID, event, a.requireReceipt) {
+		a.info.StreamStatus.RecordError("unrelated responses frame")
+		return false
 	}
 	ObserveResponsesOutcome(a.info, event)
 	switch event.Type {
 	case "response.completed", "response.done", "response.failed", "response.error", "error", "response.incomplete", "response.cancelled", "response.canceled":
-		if event.Response != nil && (event.Response.ID == "" || event.Response.ID == a.responseID) {
-			a.canEstimate = ResponsesCanEstimate(event)
+		if event.Response != nil {
+			a.canEstimate = !a.requireReceipt && ResponsesCanEstimate(event) && !gjson.GetBytes(raw, "response.usage").Exists()
 			if event.Response.Usage != nil && ConfirmedResponsesUsage(gjson.GetBytes(raw, "response.usage"), event.Type, event.Response) {
 				a.upstreamUsage = true
 				ApplyResponsesUsage(a.usage, event.Response.Usage)
@@ -140,15 +144,16 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		a.outputText.WriteString(event.Delta)
 	case dto.ResponsesOutputTypeItemDone:
 		if event.Item == nil {
-			return
+			return true
 		}
 		switch event.Item.Type {
 		case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall, dto.BuildInCallFunctionCall:
-			a.info.CountBillableToolCall(event.Item.Type, event.Item.Name)
+			a.tools.Observe(a.info, event.Item, event.OutputIndex)
 		case dto.ResponsesOutputTypeImageGenerationCall:
 			a.imageCounter.Observe(event.Item, event.OutputIndex)
 		}
 	}
+	return true
 }
 
 func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {

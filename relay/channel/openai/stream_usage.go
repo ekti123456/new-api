@@ -32,74 +32,35 @@ func scanOpenAIStream(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 // that raced a failed downstream write. Only the scanner's data worker mutates
 // this state. No request or response content is persisted for reconciliation.
 type streamFinalUsage struct {
-	info        *relaycommon.RelayInfo
-	id          string
-	usage       *dto.Usage
-	canEstimate bool
+	info           *relaycommon.RelayInfo
+	id             string
+	usage          *dto.Usage
+	canEstimate    bool
+	requireReceipt bool
 }
 
-func (u *streamFinalUsage) matches(id string) bool {
-	if u.id == "" {
-		u.id = id
-	}
-	return id == "" || id == u.id
+func newStreamFinalUsage(info *relaycommon.RelayInfo) streamFinalUsage {
+	return streamFinalUsage{info: info, requireReceipt: requiresFinalUsage(info)}
 }
 
-// A missing count is different from an explicit zero. Partial usage objects
-// (including empty objects and estimated snapshots) cannot settle a disconnect.
-func confirmedCounts(raw gjson.Result, input, output string, usage *dto.Usage) bool {
-	if usage == nil || (usage.BillingUsage != nil && usage.BillingUsage.Estimated) {
-		return false
-	}
-	in, out := raw.Get(input), raw.Get(output)
-	return in.Type == gjson.Number && out.Type == gjson.Number && in.Int() >= 0 && out.Int() >= 0
-}
-
-func (u *streamFinalUsage) observeChat(chunk *dto.ChatCompletionsStreamResponse, data string) bool {
-	if chunk == nil || !u.matches(chunk.Id) || chunk.Usage == nil {
-		return false
-	}
-	// A separate usage chunk has no choices. Some providers attach usage
-	// directly to the final finish_reason instead.
-	for _, choice := range chunk.Choices {
-		if choice.FinishReason == nil || *choice.FinishReason == "" {
-			return false
-		}
-	}
-	if !confirmedCounts(gjson.Get(data, "usage"), "prompt_tokens", "completion_tokens", chunk.Usage) {
-		return false
-	}
-	u.usage = chunk.Usage
-	applyUsagePostProcessing(u.info, u.usage, common.StringToByteSlice(data))
-	u.info.StreamStatus.SetUsageSource("upstream")
-	return true
-}
-
-func (u *streamFinalUsage) readChat(data string) bool {
-	var chunk dto.ChatCompletionsStreamResponse
-	if common.UnmarshalJsonStr(data, &chunk) != nil || !u.observeChat(&chunk, data) {
-		return false
-	}
-	u.info.StreamStatus.ObserveTerminal("chat.completion.usage", "", "")
-	u.info.StreamStatus.RecordUndeliveredTerminal(true)
-	return true
-}
-
-func (u *streamFinalUsage) observeResponses(event *dto.ResponsesStreamResponse, data string) bool {
+func (u *streamFinalUsage) observeResponses(event *dto.ResponsesStreamResponse, data string) (accepted, terminal bool) {
 	response := event.Response
-	matches := response == nil || u.matches(response.ID)
+	if !service.AcceptResponseFrame(&u.id, event, u.requireReceipt) {
+		u.info.StreamStatus.RecordError("unrelated responses frame")
+		return false, false
+	}
 	switch event.Type {
 	case "response.completed", "response.done", "response.incomplete", "response.failed", "response.error", "error", "response.cancelled", "response.canceled":
 	default:
-		return false
+		return true, false
 	}
-	u.canEstimate = matches && service.ResponsesCanEstimate(event)
-	if matches && response != nil && response.Usage != nil && service.ConfirmedResponsesUsage(gjson.Get(data, "response.usage"), event.Type, response) {
+	u.canEstimate = service.ResponsesCanEstimate(event) && !gjson.Get(data, "response.usage").Exists() && !u.requireReceipt
+	if response != nil && response.Usage != nil && service.ConfirmedResponsesUsage(gjson.Get(data, "response.usage"), event.Type, response) {
 		u.usage = &dto.Usage{}
 		service.ApplyResponsesUsage(u.usage, response.Usage)
 		u.info.StreamStatus.SetUsageSource("upstream")
 	}
-	return true
+	return true, true
 }
 
 // Both delivered and undelivered events must use the same allowlist of
@@ -127,7 +88,10 @@ func (u *streamFinalUsage) recordResponsesTerminal(event *dto.ResponsesStreamRes
 
 func (u *streamFinalUsage) readResponses(data string) bool {
 	var event dto.ResponsesStreamResponse
-	if common.UnmarshalJsonStr(data, &event) != nil || !u.observeResponses(&event, data) {
+	if common.UnmarshalJsonStr(data, &event) != nil {
+		return false
+	}
+	if _, terminal := u.observeResponses(&event, data); !terminal {
 		return false
 	}
 	u.recordResponsesTerminal(&event)

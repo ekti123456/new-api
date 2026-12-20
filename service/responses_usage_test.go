@@ -45,13 +45,19 @@ func TestResponsesWebSocketFinalUsage(t *testing.T) {
 				require.NoError(t, common.UnmarshalJsonStr(raw, &event))
 				a.Observe(&event, []byte(raw))
 			}
-			if tc.last != "" {
+			if tc.name == "wrong id" {
+				// Without a matching terminal we must finish pending. A later valid
+				// terminal is covered independently by TestWSResponseIdentityCoversToolsAndTerminal.
+				require.False(t, a.terminalSeen)
+				require.True(t, info.StreamStatus.HasErrors())
+			} else if tc.last != "" {
+				require.True(t, a.terminalSeen)
 				// No second terminal may replace the first receipt or reopen
 				// a failed response for estimated billing.
 				extra := `{"type":"response.completed","response":{"id":"resp_a","usage":{"input_tokens":7777,"output_tokens":1}}}`
 				var duplicate dto.ResponsesStreamResponse
 				require.NoError(t, common.UnmarshalJsonStr(extra, &duplicate))
-				a.Observe(&duplicate, []byte(extra))
+				require.False(t, a.Observe(&duplicate, []byte(extra)))
 			}
 			got := a.Finish()
 			require.NotNil(t, got)
@@ -66,6 +72,77 @@ func TestResponsesWebSocketFinalUsage(t *testing.T) {
 			require.NotNil(t, info.ResponsesUsageInfo)
 			require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolWebSearchPreview)
 			assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
+		})
+	}
+}
+
+func TestBoundWSNeedsFinalReceiptAndCountsToolsOnce(t *testing.T) {
+	info := &relaycommon.RelayInfo{StreamStatus: relaycommon.NewStreamStatus(), ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"}}
+	info.SetEstimatePromptTokens(1300)
+	a := NewResponsesUsageAccumulator(info)
+	a.RequireReceipt()
+	for _, raw := range []string{
+		`{"type":"response.created","response":{"id":"a"}}`,
+		`{"type":"response.output_item.done","response":{"id":"b"},"item":{"type":"web_search_call","id":"foreign","status":"completed"}}`,
+		`{"type":"response.output_item.done","item":{"type":"web_search_call","id":"one","status":"completed"}}`,
+		`{"type":"response.output_item.done","item":{"type":"web_search_call","id":"one","status":"completed"}}`,
+		`{"type":"response.output_text.delta","delta":"partial"}`,
+		`{"type":"response.completed","response":{"id":"a","status":"completed"}}`,
+	} {
+		var event dto.ResponsesStreamResponse
+		require.NoError(t, common.UnmarshalJsonStr(raw, &event))
+		a.Observe(&event, []byte(raw))
+	}
+	result := a.Finish()
+	require.True(t, info.UsagePendingReview)
+	require.Zero(t, result.TotalTokens)
+	require.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
+}
+
+func TestWSResponseIdentityCoversToolsAndTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name, foreign string
+		real          bool
+	}{
+		{"late receipt", `"id":"previous",`, true},
+		{"nested receipt", `"id":"previous",`, false},
+		{"missing bound receipt", ``, false},
+		{"conflicting IDs", `"id":"a",`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{StreamStatus: relaycommon.NewStreamStatus(), ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"}}
+			a := NewResponsesUsageAccumulator(info)
+			a.RequireReceipt()
+			top := ""
+			if tc.name == "conflicting IDs" {
+				top = `"response_id":"b",`
+			}
+			events := []string{
+				`{"type":"response.created","response":{"id":"a"}}`,
+				`{"type":"response.output_item.done","response_id":"b","item":{"type":"web_search_call","id":"not-mine","status":"completed"}}`,
+				`{"type":"response.completed",` + top + `"response":{` + tc.foreign + `"status":"completed","usage":{"input_tokens":999,"output_tokens":8},"output":[{"type":"image_generation_call","id":"img_not_mine","result":"foreign-image","status":"completed"}]}}`,
+			}
+			if tc.real {
+				events = append(events, `{"type":"response.completed","response":{"id":"a","status":"completed","usage":{"input_tokens":20,"output_tokens":3,"input_tokens_details":{"cached_tokens":12}}}}`)
+			}
+			for _, raw := range events {
+				var event dto.ResponsesStreamResponse
+				require.NoError(t, common.UnmarshalJsonStr(raw, &event))
+				a.Observe(&event, []byte(raw))
+			}
+			u := a.Finish()
+			assert.Equal(t, !tc.real, info.UsagePendingReview)
+			if tc.real {
+				assert.Equal(t, 23, u.TotalTokens)
+				assert.Equal(t, 12, u.PromptTokensDetails.CachedTokens)
+			} else {
+				assert.Zero(t, u.TotalTokens)
+			}
+			if info.ResponsesUsageInfo != nil {
+				for _, tool := range info.ResponsesUsageInfo.BuiltInTools {
+					assert.Zero(t, tool.CallCount)
+				}
+			}
 		})
 	}
 }
