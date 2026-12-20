@@ -26,6 +26,7 @@ import (
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/mediainput"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -748,7 +749,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	common.SetContextKey(c, appconstant.ContextKeyChannelParamOverride, channel.GetParamOverride())
 	common.SetContextKey(c, appconstant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 	common.SetContextKey(c, appconstant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
-	return nil
+	return mediainput.Check(c)
 }
 
 func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, req dto.OpenAIResponsesRequest, generate json.RawMessage, streamID string) ([]byte, *types.NewAPIError) {
@@ -1152,8 +1153,13 @@ func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *serv
 	if err != nil || channel == nil {
 		return nil, types.NewErrorWithStatusCode(errors.New("no available Responses WebSocket channel"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 	}
-	if !channel.GetSetting().ResponsesWebSocketEnabled {
+	setting := channel.GetSetting()
+	if !setting.ResponsesWebSocketEnabled {
 		return nil, types.NewErrorWithStatusCode(errors.New("Responses WebSocket is disabled for this channel"), types.ErrorCode("responses_websocket_disabled"), http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	common.SetContextKey(c, appconstant.ContextKeyChannelSetting, setting)
+	if apiErr := mediainput.Check(c); apiErr != nil {
+		return nil, apiErr
 	}
 	return channel, nil
 }

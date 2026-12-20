@@ -295,7 +295,7 @@ func (r *Realtime) ClientEvent(eventType string, message []byte) (patched []byte
 		}
 	}
 	if apiErr != nil {
-		r.toClient(realtimeError(apiErr, gjson.GetBytes(message, "event_id").Str))
+		r.toClient(RealtimeError(apiErr, gjson.GetBytes(message, "event_id").Str))
 		return nil, true
 	}
 	return patched, false
@@ -382,7 +382,8 @@ func (e errRealtimeMember) Error() string {
 
 // realtimeError is a Realtime error event for a client event the instances
 // stopped, or for a response they stopped (eventID "").
-func realtimeError(apiErr *types.NewAPIError, eventID string) []byte {
+// RealtimeError associates a local rejection with its triggering event.
+func RealtimeError(apiErr *types.NewAPIError, eventID string) []byte {
 	openAIErr := apiErr.ToOpenAIError()
 	errorObject := gin.H{"type": openAIErr.Type, "code": openAIErr.Code, "message": openAIErr.Message, "param": openAIErr.Param}
 	if eventID != "" {
@@ -619,7 +620,7 @@ func (r *Realtime) done(response *realtimeResponse, message []byte, usage *dto.R
 // events are dropped until its response.done.
 func (r *Realtime) stop(response *realtimeResponse, cancel bool) {
 	r.stopping++
-	response.out(r, realtimeError(response.stopped(), ""))
+	response.out(r, RealtimeError(response.stopped(), ""))
 	if !cancel {
 		return
 	}

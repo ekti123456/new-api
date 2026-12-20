@@ -1580,6 +1580,7 @@
     "Disable": "無効にする",
     "Disable 2FA": "2FAを無効にする",
     "Disable All": "すべて無効にする",
+    "Disable audio and video input": "音声と動画の入力を無効にする",
     "Disable on failure": "失敗時に無効にする",
     "Disable selected channels": "選択したチャネルを無効にする",
     "Disable selected models": "選択したモデルを無効にする",

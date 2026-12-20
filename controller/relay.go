@@ -23,6 +23,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/mediainput"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -157,6 +158,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			service.RecordRelayErrorLog(c, 0, newAPIError, rejected)
 			return
 		}
+	}
+	// Ingress plugins can replace the body after distribution.
+	if newAPIError = mediainput.Check(c); newAPIError != nil {
+		return
 	}
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
@@ -660,6 +665,9 @@ func executeTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (ou
 			channel = lockedCh
 			if retryParam.GetRetry() > 0 {
 				if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
+					if setupErr.GetErrorCode() == mediainput.DisabledCode {
+						return nil, requestplugin.TaskError(setupErr)
+					}
 					taskErr = service.TaskErrorWrapperLocal(setupErr.Err, "setup_locked_channel_failed", http.StatusInternalServerError)
 					break
 				}
@@ -668,6 +676,9 @@ func executeTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (ou
 			var channelErr *types.NewAPIError
 			channel, channelErr = getChannel(c, relayInfo, retryParam)
 			if channelErr != nil {
+				if channelErr.GetErrorCode() == mediainput.DisabledCode {
+					return nil, requestplugin.TaskError(channelErr)
+				}
 				logger.LogError(c, channelErr.Error())
 				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", http.StatusInternalServerError)
 				break
@@ -686,6 +697,9 @@ func executeTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (ou
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
 
+		if err := mediainput.Check(c); err != nil {
+			return nil, requestplugin.TaskError(err)
+		}
 		result, taskErr = relay.RelayTaskSubmit(c, relayInfo)
 		if taskErr == nil {
 			break

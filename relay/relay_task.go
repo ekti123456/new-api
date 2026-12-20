@@ -26,6 +26,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/mediainput"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -95,6 +96,11 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 	if ch.Status != common.ChannelStatusEnabled {
 		return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "task_channel_disable", http.StatusBadRequest)
+	}
+	// A remix uses the existing video as input. Distribution defers channel
+	// selection until the authenticated user's original task has been resolved.
+	if info.Action == constant.TaskActionRemix && ch.GetSetting().DisableAudioVideoInput {
+		return requestplugin.TaskError(mediainput.DisabledError(c))
 	}
 	info.LockedChannel = ch
 

@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/mediainput"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -333,6 +334,10 @@ func Distribute() func(c *gin.Context) {
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		if channel != nil {
 			if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil {
+				if setupErr.GetErrorCode() == mediainput.DisabledCode || setupErr.GetErrorCode() == types.ErrorCodeReadRequestBodyFailed {
+					abortWithOpenAiMessage(c, setupErr.StatusCode, setupErr.Error(), setupErr.GetErrorCode())
+					return
+				}
 				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, setupErr.Error(), types.ErrorCodeModelNotFound)
 				return
 			}
@@ -660,6 +665,11 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelType, channel.Type)
 	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, channel.CreatedTime)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, channel.GetSetting())
+	// Apply the selected channel's policy before claiming a session or key.
+	// Retries select through this same entry point.
+	if err := mediainput.Check(c); err != nil {
+		return err
+	}
 	otherSettings := channel.GetOtherSettings()
 	expected := c.GetString("expected_task_plugin_key")
 	common.SetContextKey(c, constant.ContextKeyProviderPlugin, nil)

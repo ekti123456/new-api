@@ -182,6 +182,7 @@ import {
 } from '../dialogs/missing-models-confirmation-dialog'
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
+import { MediaInputSetting } from '../media-input-setting'
 import { ModelMappingEditor } from '../model-mapping-editor'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import {
@@ -289,6 +290,7 @@ const SENSITIVE_FORM_FIELDS = [
   'http_protocol',
   'http2_connection_shards',
   'pass_through_body_enabled',
+  'disable_audio_video_input',
   'responses_websocket_enabled',
   'task_plugin_key',
   'task_extend_plugin_keys',
@@ -346,6 +348,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.force_format ||
     values.thinking_to_content ||
     values.pass_through_body_enabled ||
+    values.disable_audio_video_input ||
     values.responses_websocket_enabled ||
     values.system_prompt_override ||
     (values.http_protocol && values.http_protocol !== 'auto') ||
@@ -753,6 +756,7 @@ export function ChannelMutateDrawer({
   const currentForceFormat = form.watch('force_format')
   const currentThinkingToContent = form.watch('thinking_to_content')
   const currentPassThroughBodyEnabled = form.watch('pass_through_body_enabled')
+  const disableAudioVideoInput = form.watch('disable_audio_video_input')
   const currentDisableTaskPollingSleep = form.watch(
     'disable_task_polling_sleep'
   )
@@ -1025,6 +1029,7 @@ export function ChannelMutateDrawer({
     currentForceFormat ||
     currentThinkingToContent ||
     currentPassThroughBodyEnabled ||
+    disableAudioVideoInput ||
     currentDisableTaskPollingSleep ||
     currentProxy?.trim() ||
     currentSystemPrompt?.trim() ||
@@ -4188,6 +4193,9 @@ export function ChannelMutateDrawer({
                                 )}
                               />
 
+                              <MediaInputSetting
+                                disabled={sensitiveLocked || isSubmitting}
+                              />
                               <FormField
                                 control={form.control}
                                 name='disable_task_polling_sleep'
