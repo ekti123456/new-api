@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -105,6 +106,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	var tools relaycommon.ResponsesToolReceipts
 
 	final := newStreamFinalUsage(info)
+	missed := channel.SWUndeliveredFrames(resp)
 	if failure := scanOpenAIStream(c, resp, info, func(data string, sr *helper.StreamResult) {
 
 		// 检查当前数据是否包含 completed 状态和 usage 信息
@@ -173,6 +175,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 
 		writeErr := sendResponsesStreamData(c, streamResponse, data)
+		if missed != nil && writeErr != nil && c.Writer.Size() <= 0 {
+			missed(sr.EventName, data)
+		}
 		if terminal {
 			info.StreamStatus.RecordTerminalWrite(writeErr)
 		}
@@ -187,7 +192,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if terminal {
 			sr.Done()
 		}
-	}, final.readResponses); failure != nil {
+	}, final.readResponses, missed); failure != nil {
 		return nil, failure
 	}
 

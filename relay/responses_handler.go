@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -164,6 +165,9 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	var httpResp *http.Response
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		if errors.Is(err, relaychannel.ErrSWDeliveryClaimed) {
+			return types.NewErrorWithStatusCode(relaychannel.ErrSWDeliveryClaimed, types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry())
+		}
 		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
 	}
 
@@ -172,6 +176,10 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	if resp != nil {
 		httpResp = resp.(*http.Response)
 
+		if relaychannel.SWDeliveryUnconfirmed(httpResp) {
+			_ = httpResp.Body.Close()
+			return types.NewErrorWithStatusCode(errors.New("response delivery confirmation unavailable"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
 		if httpResp.StatusCode != http.StatusOK {
 			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 			// reset status code 重置状态码
@@ -180,6 +188,8 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 	}
 
+	settled := false
+	defer func() { relaychannel.FinishSWDelivery(c, info, httpResp, settled) }()
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
 		// reset status code 重置状态码
@@ -187,6 +197,15 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		return newAPIError
 	}
 
+	if relaychannel.SWDeliveryRestored(httpResp) {
+		// The first attempt settled its confirmed usage. Do not record the
+		// same usage, tool charges, or cache metrics a second time.
+		if info.Billing != nil {
+			info.Billing.Refund(c)
+		}
+		logger.LogInfo(c, "SW response redelivered without a new generation")
+		return nil
+	}
 	usageDto := usage.(*dto.Usage)
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact {
 		originModelName := info.OriginModelName
@@ -209,6 +228,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		service.PostAudioConsumeQuota(c, info, usageDto, "")
 	} else {
 		service.PostTextConsumeQuota(c, info, usageDto, nil)
+		settled = true
 	}
 	return nil
 }

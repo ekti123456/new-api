@@ -17,14 +17,14 @@ import (
 // An HTTP 200 can end in a signed policy refusal after visible output.
 // Stop before forwarding private decision details or synthesizing usage,
 // a successful completion or [DONE]. The controller writes the public error.
-func scanOpenAIStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, handle func(string, *helper.StreamResult), readUsage func(string) bool) *types.NewAPIError {
+func scanOpenAIStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, handle func(string, *helper.StreamResult), readUsage func(string) bool, missed ...func(string, string)) *types.NewAPIError {
 	helper.StreamScannerWithUsage(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if failure := channel.VerifiedCodexStreamBlock(resp, data); failure != nil {
 			sr.Stop(failure)
 			return
 		}
 		handle(helper.NormalizeOpenAIEvent(sr.EventName, data), sr)
-	}, readUsage)
+	}, readUsage, missed...)
 	return channel.VerifiedCodexStreamBlock(resp, "")
 }
 

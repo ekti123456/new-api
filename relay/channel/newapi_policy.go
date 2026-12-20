@@ -70,6 +70,7 @@ type newAPIPolicyEnforcementConfig struct {
 }
 
 type newAPIPolicyRequestContext struct {
+	delivery         *swDeliveryAttempt
 	ErrorAttempt     *common2.CodexUpstreamErrorAttempt
 	DispatchAttempt  *common2.CodexDispatchAttempt
 	RequestID        string
@@ -169,12 +170,13 @@ const newAPIPolicyRequestContextGinKey = "newapi_codex2api_policy_request_contex
 type newAPIPolicyMeta struct {
 	// The server-selected channel pool is independent of the downstream key's
 	// own groups. Only the signed policy envelope may carry this decision.
-	UARouted               bool `json:"ua_routed,omitempty"`
-	CYBReview              bool `json:"cyb_review"`
-	ReviewFrames           bool `json:"review_frames,omitempty"`
-	SignedRounds           bool `json:"signed_rounds,omitempty"`
-	SearchObservation      bool `json:"search_observation,omitempty"`
-	IndependentRootVersion int  `json:"independent_root_version,omitempty"`
+	UARouted               bool   `json:"ua_routed,omitempty"`
+	CYBReview              bool   `json:"cyb_review"`
+	ReviewFrames           bool   `json:"review_frames,omitempty"`
+	SignedRounds           bool   `json:"signed_rounds,omitempty"`
+	SearchObservation      bool   `json:"search_observation,omitempty"`
+	SWReceipt              string `json:"sw_receipt,omitempty"`
+	IndependentRootVersion int    `json:"independent_root_version,omitempty"`
 	// Policy ancestry is signed only for lock enforcement, never account routing.
 	PolicyParentSessionID string `json:"policy_parent_session_id,omitempty"`
 	// Only the authenticated user's server-side role may enable this signed
@@ -422,6 +424,13 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 		meta.SessionAccounting = "bypass"
 		meta.PassiveFeature = feature
 	}
+	delivery, err := prepareSWDelivery(c, req, info, binding, native, meta, bodyDigest)
+	if err != nil {
+		return err
+	}
+	if delivery != nil && delivery.claim != nil {
+		meta.SWReceipt = delivery.claim.ticket
+	}
 	metaJSON, err := common2.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("marshal Codex2API policy metadata: %w", err)
@@ -445,6 +454,7 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 		searchDigest = bodyDigest
 	}
 	requestContext := newAPIPolicyRequestContext{
+		delivery:         delivery,
 		SearchBodyDigest: searchDigest,
 		ErrorAttempt:     common2.CodexUpstreamErrorAttemptForContext(c),
 		DispatchAttempt:  common2.CodexDispatchAttemptForContext(c),

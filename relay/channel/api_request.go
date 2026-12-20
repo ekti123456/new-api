@@ -657,6 +657,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if resp == nil {
 		return nil, errors.New("resp is nil")
 	}
+	captureSWDelivery(resp, info)
 	captureCodexFirstResponse(resp, info, time.Now())
 	captureSearchObservation(resp, info)
 	observeResponseModelBody(resp, modelObservation, newCodexBillingObserver(resp, info))

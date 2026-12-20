@@ -92,11 +92,11 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 // StreamScannerWithUsage keeps the existing HTTP response open briefly after
 // downstream disconnect. The two callbacks run serially on the same worker.
 // readUsage must not write to the client and returns true on a terminal event.
-func StreamScannerWithUsage(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult), readUsage func(string) bool) {
-	scanStream(c, resp, info, dataHandler, readUsage, streamUsageGrace)
+func StreamScannerWithUsage(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult), readUsage func(string) bool, missed ...func(string, string)) {
+	scanStream(c, resp, info, dataHandler, readUsage, streamUsageGrace, missed...)
 }
 
-func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult), readUsage func(string) bool, grace time.Duration) {
+func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult), readUsage func(string) bool, grace time.Duration, missed ...func(string, string)) {
 	if resp == nil || dataHandler == nil {
 		return
 	}
@@ -260,6 +260,11 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			data := frame.Data
 			if readUsage != nil && clientCtx.Err() != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, clientCtx.Err())
+				// Observe original types before normalization can hide a
+				// disagreement between the SSE name and the JSON payload.
+				if len(missed) != 0 && missed[0] != nil {
+					missed[0](frame.Name, data)
+				}
 				if readUsage(NormalizeOpenAIEvent(frame.Name, data)) {
 					return
 				}
