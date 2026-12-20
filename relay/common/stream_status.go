@@ -88,6 +88,21 @@ func (s *StreamStatus) FinishHTTPDisconnect(err error) {
 	}
 }
 
+// ConfirmHTTPCompletion is called after both workers have joined. The reader
+// may see a trailing reset before the writer flushes the preceding completion.
+// Never clear an interrupted write, a failed event, or a missing receipt.
+func (s *StreamStatus) ConfirmHTTPCompletion() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.delivery
+	if s.EndReason != StreamEndReasonScannerErr || s.ErrorCount != 0 || d.TerminalWrite != "flushed" || d.UsageSource != "upstream" {
+		return
+	}
+	if (d.TerminalEvent == "response.completed" || d.TerminalEvent == "response.done") && d.ResponseStatus == "completed" {
+		s.EndReason, s.EndError = StreamEndReasonDone, nil
+	}
+}
+
 func (status *StreamStatus) ObserveTerminal(eventType, responseStatus, incompleteReason string) {
 	if status == nil {
 		return

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,12 +34,20 @@ func FlushWriter(c *gin.Context) (err error) {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	flusher, ok := c.Writer.(http.Flusher)
-	if !ok {
-		return errors.New("streaming error: flusher not found")
+	// Gin's Flush drops the error from net/http. Prefer the error-aware
+	// path when the actual writer exposes it. Do not skip compression
+	// middleware or invoke Flush twice.
+	type errorFlusher interface{ FlushError() error }
+	if f, ok := c.Writer.(errorFlusher); ok {
+		return f.FlushError()
 	}
-
-	flusher.Flush()
+	if u, ok := c.Writer.(interface{ Unwrap() http.ResponseWriter }); ok {
+		if f, ok := u.Unwrap().(errorFlusher); ok {
+			c.Writer.WriteHeaderNow()
+			return f.FlushError()
+		}
+	}
+	c.Writer.Flush()
 	return nil
 }
 
@@ -96,11 +106,20 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 	}
 
 	SetEventStreamHeaders(c)
-	if _, err := c.Writer.WriteString(fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
-		return fmt.Errorf("write response event: %w", err)
+	if strings.ContainsAny(resp.Type, "\r\n") {
+		return errors.New("invalid response event name")
 	}
-	if _, err := c.Writer.WriteString(fmt.Sprintf("data: %s\n\n", data)); err != nil {
+	name := "event: " + resp.Type + "\n"
+	if n, err := c.Writer.WriteString(name); err != nil {
+		return fmt.Errorf("write response event: %w", err)
+	} else if n != len(name) {
+		return io.ErrShortWrite
+	}
+	payload := "data: " + data + "\n\n"
+	if n, err := c.Writer.WriteString(payload); err != nil {
 		return fmt.Errorf("write response data: %w", err)
+	} else if n != len(payload) {
+		return io.ErrShortWrite
 	}
 	return FlushWriter(c)
 }
@@ -111,6 +130,7 @@ func WriteCommittedStreamError(c *gin.Context, format types.RelayFormat, failure
 	if requestContextDone(c) {
 		return nil
 	}
+	defer BeginStreamWrite(c)()
 	err := failure.ToOpenAIError()
 	switch format {
 	case types.RelayFormatOpenAIResponses:
@@ -138,7 +158,15 @@ func StringData(c *gin.Context, str string) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	c.Render(-1, common.CustomEvent{Data: "data: " + str})
+	// Gin Render discards short writes from the SSE renderer. In particular
+	// the final usage event and [DONE] must report delivery independently.
+	common.CustomEvent{}.WriteContentType(c.Writer)
+	payload := "data: " + strings.ReplaceAll(str, "\r", "\\r") + "\n\n"
+	if n, err := c.Writer.Write([]byte(payload)); err != nil {
+		return err
+	} else if n != len(payload) {
+		return io.ErrShortWrite
+	}
 	return FlushWriter(c)
 }
 
@@ -151,8 +179,11 @@ func PingData(c *gin.Context) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	if _, err := c.Writer.Write([]byte(": PING\n\n")); err != nil {
+	const ping = ": PING\n\n"
+	if n, err := c.Writer.Write([]byte(ping)); err != nil {
 		return fmt.Errorf("write ping data failed: %w", err)
+	} else if n != len(ping) {
+		return io.ErrShortWrite
 	}
 	return FlushWriter(c)
 }

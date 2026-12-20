@@ -90,6 +90,36 @@ func TestAlphaSearchForwardsBoundOpenAIChannel(test *testing.T) {
 	}
 }
 
+func TestAlphaSearchGatewayTimeoutDoesNotReplay(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_, _ = io.WriteString(w, `{"error":{"code":"upstream_search_timeout","type":"upstream_error","message":"Upstream search timed out"}}`)
+	}))
+	defer upstream.Close()
+	const key = "sk-search-deadline-local"
+	configureAlphaSearchPolicy(t, upstream.URL+"/v1", key)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	raw := []byte(`{"model":"search-model","commands":{"search_query":[{"q":"test"}]}}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/alpha/search", strings.NewReader(string(raw)))
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 12)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, key)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "search-model")
+	info := &relaycommon.RelayInfo{
+		Request:         &dto.AlphaSearchRequest{Model: "search-model", RawBody: raw},
+		OriginModelName: "search-model", RequestURLPath: c.Request.URL.RequestURI(),
+		RelayMode: relayconstant.RelayModeAlphaSearch, RelayFormat: types.RelayFormatOpenAI,
+		UserId: 1, RequestId: "alpha-search-deadline",
+	}
+	failure := AlphaSearchHelper(c, info)
+	require.NotNil(t, failure)
+	require.Equal(t, http.StatusGatewayTimeout, failure.StatusCode)
+	require.True(t, types.IsSkipRetryError(failure))
+	require.Nil(t, info.ResponsesUsageInfo)
+}
+
 func TestAlphaSearchOpenAIRequiresExactDestinationAndKeyBinding(test *testing.T) {
 	const target = "https://codex.example/base"
 	const apiKey = "sk-alpha-search-test-only"

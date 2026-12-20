@@ -566,6 +566,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					}
 					return rejected
 				}
+				// Check the original signed carrier and reject stale frames first.
+				// Realtime sockets use a different protocol and keep response.done.
+				switch event.Type {
+				case "response.done", "response.completed", "response.error":
+					event.Type, incoming.body = helper.NormalizeResponsesWSTerminal(event.Type, incoming.body)
+				}
 				if !accumulator.Observe(&event.ResponsesStreamResponse, incoming.body) {
 					continue
 				}

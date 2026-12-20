@@ -47,9 +47,18 @@ const logs = [1, 2].map((id) =>
     prompt_tokens: 500 + id,
     quota: 42,
     use_time: 4,
+    is_stream: id === 2,
     content: `sample-${id}`,
     request_id: `req-tablet-${id}`,
     other: JSON.stringify({
+      stream_status:
+        id === 2
+          ? {
+              status: 'error',
+              end_reason: 'client_gone',
+              delivery: { usage_source: 'missing' },
+            }
+          : undefined,
       admin_info: {
         request_classification: {
           type: 'user',
@@ -173,6 +182,39 @@ function setViewport(width: number) {
     }
   })
 }
+
+test.each([1133, 820, 751])(
+  'status remains accessible with stream column hidden at %i',
+  async (width) => {
+    setViewport(width)
+    const user = userEvent.setup()
+    renderLogs()
+    await screen.findByText('member-2')
+    const alerts = () =>
+      screen.getAllByRole('button', { name: 'Downstream disconnected' })
+    expect(alerts()).toHaveLength(1)
+    expect(alerts()[0].closest('td')).toHaveAttribute(
+      'data-column-id',
+      'created_at'
+    )
+    await user.click(alerts()[0])
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      'Missing usage receipt'
+    )
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('req-tablet-2')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'View' }))
+    await user.click(
+      await screen.findByRole('menuitemcheckbox', { name: 'Stream' })
+    )
+    await user.keyboard('{Escape}')
+    expect(alerts()).toHaveLength(1)
+    expect(alerts()[0].closest('td')).toHaveAttribute(
+      'data-column-id',
+      'is_stream'
+    )
+  }
+)
 
 test('the landscape tablet starts with eight columns and keeps the desktop preference intact', async () => {
   setViewport(1133)

@@ -11,6 +11,7 @@ func TestErrorLogFilterIncludesFailedStreamsWithOwnerAndPageBoundaries(t *testin
 	truncateTables(t)
 	records := []Log{
 		{Type: LogTypeError, UserId: 1, RequestId: "regular"},
+		{Type: LogTypeConsume, UserId: 2, IsStream: true, RequestId: "alias", Other: `{"stream_status":{"status":"ok","end_reason":"done","delivery":{"terminal_event":"response.error"}}}`},
 		{Type: LogTypeConsume, UserId: 1, IsStream: true, RequestId: "failed", Other: `{"stream_status":{"status":"error","end_reason":"done","delivery":{"terminal_event":"response.failed"}}}`},
 		{Type: LogTypeConsume, UserId: 2, IsStream: true, RequestId: "error-event", Other: `{"stream_status":{"status":"error","end_reason":"eof","delivery":{"terminal_event":"error"}}}`},
 		{Type: LogTypeConsume, UserId: 1, IsStream: true, RequestId: "gone", Other: `{"stream_status":{"status":"error","end_reason":"client_gone"}}`},
@@ -21,8 +22,8 @@ func TestErrorLogFilterIncludesFailedStreamsWithOwnerAndPageBoundaries(t *testin
 	require.NoError(t, LOG_DB.Create(&records).Error)
 	rows, total, err := GetAllLogs(LogTypeError, 0, 0, "", "", "", 0, 10, 0, "", "", "")
 	require.NoError(t, err)
-	assert.EqualValues(t, 4, total)
-	require.Len(t, rows, 4)
+	assert.EqualValues(t, 5, total)
+	require.Len(t, rows, 5)
 	assert.Equal(t, "eof", rows[0].RequestId)
 	rows, total, err = GetUserLogs(1, LogTypeError, 0, 0, "", "", 1, 1, "", "", "")
 	require.NoError(t, err)

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
-import { ChevronRight, GitBranch, Sparkles, KeyRound } from 'lucide-react'
+import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -62,6 +62,7 @@ import { LogCostDisplay } from '../log-cost-display'
 import { CacheRate, LogTokenCounts } from '../log-token-counts'
 import { ModelBadge } from '../model-badge'
 import { RequestTypeBadge } from '../request-type-badge'
+import { LogTimeAlert } from '../stream-alert'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
 import { UpstreamErrorDetails } from '../upstream-error-details'
 import { useUsageLogsContext } from '../usage-logs-provider'
@@ -299,7 +300,6 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         )
         const [date, clock] = formatted.split(' ')
         const config = getLogTypeConfig(log.type)
-        const showHint = !table.getColumn('content')?.getIsVisible()
         const badge = (
           <StatusBadge
             label={t(config.label)}
@@ -310,29 +310,24 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
           />
         )
         return (
-          <div className='flex min-w-0 items-center gap-1'>
-            <div className='flex min-w-0 flex-col gap-0.5'>
-              <div
-                title={formatted}
-                className='flex min-w-0 flex-col gap-0.5 min-[641px]:max-[1408px]:flex-row min-[641px]:max-[1408px]:flex-wrap min-[641px]:max-[1408px]:items-center min-[641px]:max-[1408px]:gap-x-2'
-              >
-                <span className='truncate font-mono text-xs tabular-nums min-[641px]:max-[1408px]:hidden'>
-                  {formatted}
-                </span>
-                <span className='text-muted-foreground hidden font-mono tabular-nums min-[641px]:max-[1408px]:block'>
-                  {date.slice(-5)}
-                </span>
-                {badge}
-              </div>
-              <span className='hidden font-mono tabular-nums min-[641px]:max-[1408px]:block'>
-                {clock}
+          <div className='grid w-fit max-w-full min-w-0 grid-cols-[max-content_1fr] items-center gap-0.5'>
+            <div
+              title={formatted}
+              className='col-span-2 contents min-w-0 items-center gap-x-2 min-[641px]:max-[1408px]:flex'
+            >
+              <span className='col-span-2 truncate font-mono text-xs tabular-nums min-[641px]:max-[1408px]:hidden'>
+                {formatted}
               </span>
+              <span className='text-muted-foreground hidden font-mono tabular-nums min-[641px]:max-[1408px]:block'>
+                {date.slice(-5)}
+              </span>
+              {badge}
             </div>
-            {showHint && (
-              <ChevronRight
-                aria-hidden
-                className='text-muted-foreground/70 size-3.5 shrink-0'
-              />
+            <span className='hidden font-mono tabular-nums min-[641px]:max-[1408px]:block'>
+              {clock}
+            </span>
+            {!table.getColumn('is_stream')?.getIsVisible() && (
+              <LogTimeAlert log={log} />
             )}
           </div>
         )
@@ -689,6 +684,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
             isStream={log.is_stream}
             tokensPerSecond={tokensPerSecond}
             streamStatus={other?.stream_status}
+            usagePending={other?.usage_pending_review}
           />
         )
       },

@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Downstream disconnected": "Соединение с клиентом прервано",
+    "Upstream failed": "Ошибка вышестоящего сервиса",
+    "Downstream write failed": "Ошибка отправки клиенту",
+    "Missing final event": "Нет завершающего события",
+    "Upstream read failed": "Чтение от сервиса прервано",
+    "Response canceled": "Ответ отменён",
+    "Stream interrupted": "Поток прерван",
+    "Missing usage receipt": "Данные о расходе не получены",
+    "Usage received": "Данные о расходе получены",
     "Cache read ratio": "Доля чтения из кэша",
     "Request hits": "Попадания",
     "Billed per call": "За вызов",

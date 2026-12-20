@@ -158,14 +158,19 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other map[string]inter
 	}
 	ss := relayInfo.StreamStatus
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() {
+	delivery := ss.DeliverySnapshot()
+	if !ss.IsNormalEnd() || ss.HasErrors() || delivery.TerminalWrite == "failed" || delivery.TerminalWrite == "skipped" || delivery.ResponseStatus == "failed" {
+		status = "error"
+	}
+	switch delivery.TerminalEvent {
+	case "error", "response.error", "response.failed":
 		status = "error"
 	}
 	streamInfo := map[string]interface{}{
 		"status":     status,
 		"end_reason": string(ss.EndReason),
 	}
-	if delivery := ss.DeliverySnapshot(); delivery.TerminalEvent != "" || delivery.UsageSource != "" {
+	if delivery.TerminalEvent != "" || delivery.UsageSource != "" || delivery.TerminalWrite != "" || delivery.ClientCanceledAt > 0 {
 		streamInfo["delivery"] = delivery
 	}
 	if ss.EndError != nil {

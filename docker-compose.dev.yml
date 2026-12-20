@@ -16,6 +16,7 @@
 
 services:
   new-api:
+    stop_grace_period: ${NEW_API_STOP_GRACE_PERIOD:-150s}
     build:
       context: .
       dockerfile: Dockerfile.dev
@@ -27,6 +28,7 @@ services:
     volumes:
       - dev_data:/data
     environment:
+      - SHUTDOWN_TIMEOUT_SECONDS=${SHUTDOWN_TIMEOUT_SECONDS:-120}
       - SQL_DSN=postgresql://root:123456@postgres:5432/new-api
       - REDIS_CONN_STRING=redis://redis
       - TZ=Asia/Shanghai

@@ -49,6 +49,7 @@ import {
 import type { LogCategory } from '../types'
 import { logRowInteraction } from './log-row-interaction'
 import { LogTokenCounts } from './log-token-counts'
+import { LogTimeAlert } from './stream-alert'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -264,6 +265,7 @@ function MobileStreamTimingField({ log }: { log: UsageLog }) {
         isStream={log.is_stream}
         tokensPerSecond={tokensPerSecond}
         streamStatus={other?.stream_status}
+        usagePending={other?.usage_pending_review}
         className='shrink-0'
       />
     </div>
@@ -292,11 +294,12 @@ function CommonLogsCard<TData>({
       </div>
 
       <div className='grid grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] gap-1.5'>
-        <div className='bg-muted/20 min-w-0 rounded-md px-2 py-1.5'>
+        <div className='bg-muted/20 flex min-w-0 items-center justify-between gap-1 rounded-md px-2 py-1.5'>
           <MobileLogTimeStatus
             createdAt={rowData?.created_at}
             type={rowData?.type}
           />
+          {rowData && !cells.has('is_stream') && <LogTimeAlert log={rowData} />}
         </div>
         <SummaryField
           cell={cells.get('channel')}

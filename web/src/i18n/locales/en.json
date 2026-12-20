@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Downstream disconnected": "Downstream disconnected",
+    "Upstream failed": "Upstream failed",
+    "Downstream write failed": "Downstream write failed",
+    "Missing final event": "Missing final event",
+    "Upstream read failed": "Upstream read failed",
+    "Response canceled": "Response canceled",
+    "Stream interrupted": "Stream interrupted",
+    "Missing usage receipt": "Missing usage receipt",
+    "Usage received": "Usage received",
     "Cache read ratio": "Cache read ratio",
     "Request hits": "Request hits",
     "Billed per call": "Billed per call",

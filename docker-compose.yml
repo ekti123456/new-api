@@ -16,6 +16,7 @@ version: '3.4' # For compatibility with older Docker versions
 
 services:
   new-api:
+    stop_grace_period: ${NEW_API_STOP_GRACE_PERIOD:-150s}
     image: calciumion/new-api:latest
     container_name: new-api
     restart: always
@@ -26,6 +27,7 @@ services:
       - ./data:/data
       - ./logs:/app/logs
     environment:
+      - SHUTDOWN_TIMEOUT_SECONDS=${SHUTDOWN_TIMEOUT_SECONDS:-120}
       - SQL_DSN=postgresql://root:123456@postgres:5432/new-api # ⚠️ IMPORTANT: Change the password in production!
 #      - SQL_DSN=root:123456@tcp(mysql:3306)/new-api  # Point to the mysql service, uncomment if using MySQL
 #      - LOG_SQL_DSN=postgresql://root:123456@postgres:5432/new-api-log # OPTIONAL: If you want a separate database for logging, uncomment and set this

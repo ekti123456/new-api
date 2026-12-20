@@ -1,11 +1,9 @@
 package openai
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -95,25 +93,17 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	var finalResponse *dto.OpenAIResponsesResponse
 	var streamErr *types.NewAPIError
 
-	scanner := helper.NewStreamScanner(resp.Body)
-	scanner.Split(bufio.ScanLines)
+	scanner := helper.NewOpenAIEventScanner(resp.Body)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if len(line) < 6 || line[:5] != "data:" {
-			continue
-		}
-		data := line[5:]
-		data = strings.TrimSpace(data)
-		if data == "" || data == "[DONE]" {
-			if data == "[DONE]" {
-				break
-			}
-			continue
+		data := scanner.Text()
+		if data == "[DONE]" {
+			break
 		}
 
 		if failure := channel.VerifiedCodexStreamBlock(resp, data); failure != nil {
 			return nil, failure
 		}
+		data = helper.NormalizeOpenAIEvent(scanner.EventName(), data)
 		var streamResp dto.ResponsesStreamResponse
 		if err := common.UnmarshalJsonStr(data, &streamResp); err != nil {
 			logger.LogError(c, "failed to unmarshal buffered responses stream event: "+err.Error())
@@ -232,8 +222,10 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
 			return false
 		}
-		c.Render(-1, common.CustomEvent{Data: "data: " + string(geminiResponseStr)})
-		_ = helper.FlushWriter(c)
+		if err := helper.StringData(c, string(geminiResponseStr)); err != nil {
+			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			return false
+		}
 		return true
 	}
 
@@ -296,8 +288,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
-		if accepted, _ := final.observeResponses(&streamResp, data); !accepted {
+		accepted, last := final.observeResponses(&streamResp, data)
+		if !accepted {
 			return
+		}
+		if last {
+			final.recordResponsesTerminal(&streamResp)
 		}
 		switch streamResp.Type {
 		case "error", "response.error", "response.failed", "response.cancelled", "response.canceled":
@@ -316,7 +312,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		for _, result := range results {
 			if !sendStreamResult(result) {
-				if c.Request.Context().Err() != nil {
+				if c.Request.Context().Err() != nil || streamErr.GetErrorCode() == types.ErrorCodeBadResponse {
+					info.StreamStatus.RecordTerminalWrite(streamErr)
 					sr.ClientGone(streamErr)
 					return
 				}
@@ -371,19 +368,27 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
+	defer helper.BeginStreamWrite(c)()
+	var writeErr error
 	for _, result := range finalResults {
 		if !sendStreamResult(result) {
-			return nil, streamErr
+			if streamErr.GetErrorCode() != types.ErrorCodeBadResponse {
+				return nil, streamErr
+			}
+			writeErr = streamErr
+			break
 		}
 	}
-	if info.RelayFormat == types.RelayFormatOpenAI && info.ShouldIncludeUsage && usage != nil {
-		if err := helper.ObjectData(c, helper.GenerateFinalUsageResponse(responseId, createAt, info.UpstreamModelName, *usage)); err != nil {
-			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
-		}
+	if writeErr == nil && info.RelayFormat == types.RelayFormatOpenAI && info.ShouldIncludeUsage && usage != nil && !info.UsagePendingReview {
+		writeErr = helper.ObjectData(c, helper.GenerateFinalUsageResponse(responseId, createAt, info.UpstreamModelName, *usage))
 	}
-
-	if info.RelayFormat == types.RelayFormatOpenAI {
-		helper.Done(c)
+	if writeErr == nil && info.RelayFormat == types.RelayFormatOpenAI {
+		writeErr = helper.StringData(c, "[DONE]")
 	}
+	info.StreamStatus.RecordTerminalWrite(writeErr)
+	if writeErr != nil && final.usage == nil {
+		return service.PendingUsageReview(info), nil
+	}
+	info.StreamStatus.ConfirmHTTPCompletion()
 	return usage, nil
 }

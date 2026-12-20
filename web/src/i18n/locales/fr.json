@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Downstream disconnected": "Connexion aval interrompue",
+    "Upstream failed": "Échec en amont",
+    "Downstream write failed": "Échec de l’écriture en aval",
+    "Missing final event": "Événement final manquant",
+    "Upstream read failed": "Lecture interrompue en amont",
+    "Response canceled": "Réponse annulée",
+    "Stream interrupted": "Flux interrompu",
+    "Missing usage receipt": "Relevé d’utilisation absent",
+    "Usage received": "Relevé d’utilisation reçu",
     "Cache read ratio": "Part des tokens en cache",
     "Request hits": "Requêtes en cache",
     "Billed per call": "À l’appel",

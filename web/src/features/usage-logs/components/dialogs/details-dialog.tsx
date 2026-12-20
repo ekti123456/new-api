@@ -67,6 +67,7 @@ import {
   getAdminAccessURL,
   renderAuditContent,
 } from '../../lib/format'
+import { getStreamIssue } from '../../lib/stream-issue'
 import {
   getLogTypeConfig,
   isPerCallBilling,
@@ -513,6 +514,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const [ipLocationLoading, setIpLocationLoading] = useState(false)
   const details = props.log.content ?? ''
   const other = parseLogOther(props.log.other)
+  const streamIssue = getStreamIssue(
+    t,
+    other?.stream_status,
+    other?.usage_pending_review
+  )
+  let streamVariant: StatusBadgeProps['variant'] = 'green'
+  if (streamIssue) streamVariant = streamIssue.warning ? 'yellow' : 'red'
   const reportedFirstResponse = getReportedFirstResponse(
     other?.upstream_first_response,
     other?.frt
@@ -1290,17 +1298,20 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
         {other?.stream_status &&
-          (other.stream_status.status !== 'ok' ||
+          (streamIssue ||
+            other.stream_status.status !== 'ok' ||
             other.stream_status.delivery) && (
             <DetailSection label={t('Stream Status')}>
               <DetailRow
                 label={t('Status')}
                 value={
                   <StatusBadge
-                    label={other.stream_status.status || t('Error')}
-                    variant={
-                      other.stream_status.status === 'ok' ? 'green' : 'red'
+                    label={
+                      streamIssue?.label ??
+                      other.stream_status.status ??
+                      t('Unknown')
                     }
+                    variant={streamVariant}
                     size='sm'
                     copyable={false}
                   />

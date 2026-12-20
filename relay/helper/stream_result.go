@@ -8,6 +8,7 @@ import (
 // to record soft errors, signal fatal stops, or mark normal completion.
 // StreamScannerHandler checks IsStopped() after each callback invocation.
 type StreamResult struct {
+	EventName  string
 	status     *relaycommon.StreamStatus
 	stopped    bool
 	clientGone func()

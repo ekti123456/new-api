@@ -8,6 +8,36 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestConfirmHTTPCompletionNeedsVerifiedDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		alter func(*StreamStatus)
+	}{
+		{"no receipt", func(s *StreamStatus) { s.SetUsageSource("missing") }},
+		{"estimated", func(s *StreamStatus) { s.SetUsageSource("estimated") }},
+		{"failed write", func(s *StreamStatus) { s.RecordTerminalWrite(fmt.Errorf("writer stopped")) }},
+		{"skipped", func(s *StreamStatus) { s.RecordUndeliveredTerminal(true) }},
+		{"soft error", func(s *StreamStatus) { s.RecordError("malformed frame") }},
+		{"truncation", func(s *StreamStatus) {
+			s.ObserveTerminal("response.incomplete", "incomplete", "max_output_tokens")
+			s.RecordTerminalWrite(nil)
+		}},
+		{"upstream error", func(s *StreamStatus) { s.ObserveTerminal("response.failed", "failed", ""); s.RecordTerminalWrite(nil) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewStreamStatus()
+			s.SetEndReason(StreamEndReasonScannerErr, fmt.Errorf("read reset"))
+			s.ObserveTerminal("response.completed", "completed", "")
+			s.SetUsageSource("upstream")
+			s.RecordTerminalWrite(nil)
+			tc.alter(s)
+			s.ConfirmHTTPCompletion()
+			assert.Equal(t, StreamEndReasonScannerErr, s.EndReason)
+			assert.Error(t, s.EndError)
+		})
+	}
+}
+
 func TestStreamStatus_SetEndReason_FirstWins(t *testing.T) {
 	t.Parallel()
 	s := NewStreamStatus()

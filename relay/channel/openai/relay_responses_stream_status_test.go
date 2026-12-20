@@ -102,7 +102,7 @@ func TestOaiResponsesStreamHandlerTerminalEventStopsOpenUpstream(t *testing.T) {
 			require.NotNil(t, info.ResponsesUsageInfo)
 			require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, "web_search_preview")
 			assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools["web_search_preview"].CallCount)
-			assert.Contains(t, w.Body.String(), `"type":"`+terminalType+`"`)
+			assert.Contains(t, w.Body.String(), `"type":"response.`+responseStatus+`"`)
 		})
 	}
 }

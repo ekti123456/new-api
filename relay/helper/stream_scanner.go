@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -72,14 +71,18 @@ func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
 	}
 }
 
-// ExtendWriteDeadline pushes the connection write deadline forward before each
-// stream write. Best-effort: writers that don't support deadlines (e.g.
-// httptest recorders) are silently ignored.
-func ExtendWriteDeadline(c *gin.Context) {
+// BeginStreamWrite bounds a single write, including its flush. Defer the
+// returned cleanup while holding the writer lock. An armed HTTP/2 write
+// timer resets even an idle, healthy stream during long reasoning pauses.
+func BeginStreamWrite(c *gin.Context) func() {
 	if c == nil || c.Writer == nil {
-		return
+		return func() {}
 	}
-	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+	controller := http.NewResponseController(c.Writer)
+	if err := controller.SetWriteDeadline(time.Now().Add(streamWriteTimeout)); err != nil {
+		return func() {}
+	}
+	return func() { _ = controller.SetWriteDeadline(time.Time{}) }
 }
 
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
@@ -116,7 +119,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞
-		scanner     = NewStreamScanner(resp.Body)
+		scanner     = NewOpenAIEventScanner(resp.Body)
 		ticker      = time.NewTicker(streamingTimeout)
 		pingTicker  *time.Ticker
 		writeMutex  sync.Mutex     // Mutex to protect concurrent writes
@@ -167,7 +170,17 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 	// Ensure gin.Context is not returned to Gin's pool while any stream goroutine can still use it.
 	defer cleanup()
 
-	scanner.Split(bufio.ScanLines)
+	scanner.jsonEvents = readUsage != nil
+	scanner.onLine = func() bool {
+		select {
+		case <-stopChan:
+			return false
+		default:
+			ticker.Reset(streamingTimeout)
+			observed.LastLineAt = time.Now().UnixMilli()
+			return true
+		}
+	}
 	copyCodexSSEHeaders(c, resp)
 	SetEventStreamHeaders(c)
 
@@ -202,7 +215,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 						if clientCtx.Err() != nil {
 							return
 						}
-						ExtendWriteDeadline(c)
+						defer BeginStreamWrite(c)()
 						err = PingData(c)
 					}()
 					if err != nil {
@@ -229,7 +242,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 		})
 	}
 
-	dataChan := make(chan string, 10)
+	dataChan := make(chan streamFrame, 10)
 
 	wg.Add(1)
 	gopool.Go(func() {
@@ -243,19 +256,21 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 		}()
 		sr := newStreamResult(info.StreamStatus)
 		sr.clientGone = clientGone
-		for data := range dataChan {
+		for frame := range dataChan {
+			data := frame.Data
 			if readUsage != nil && clientCtx.Err() != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, clientCtx.Err())
-				if readUsage(data) {
+				if readUsage(NormalizeOpenAIEvent(frame.Name, data)) {
 					return
 				}
 				continue
 			}
 			sr.reset()
+			sr.EventName = frame.Name
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()
-				ExtendWriteDeadline(c)
+				defer BeginStreamWrite(c)()
 				dataHandler(data, sr)
 			}()
 			if sr.IsStopped() {
@@ -288,29 +303,13 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			default:
 			}
 
-			ticker.Reset(streamingTimeout)
-			observed.LastLineAt = time.Now().UnixMilli()
-			data := scanner.Text()
-			logger.LogDebug(c, "stream scanner data: %s", data)
-
-			if len(data) < 6 {
-				continue
-			}
-			if data[:5] != "data:" && data[:6] != "[DONE]" {
-				continue
-			}
-			data = data[5:]
-			data = strings.TrimSpace(data)
-			if data == "" {
-				continue
-			}
-			if !strings.HasPrefix(data, "[DONE]") {
+			if scanner.Text() != "[DONE]" {
 				observed.LastDataAt = observed.LastLineAt
 				info.SetFirstResponseTime()
 				info.ReceivedResponseCount++
 
 				select {
-				case dataChan <- data:
+				case dataChan <- scanner.frame:
 				case <-ctx.Done():
 					return
 				case <-stopChan:
@@ -368,7 +367,9 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 	if readUsage != nil && clientCtx.Err() != nil {
 		info.StreamStatus.FinishHTTPDisconnect(clientCtx.Err())
 	}
+	// Preserve the transport evidence even if an already delivered terminal wins.
 	finishStreamRead(c.Request.Context(), info, observed, started)
+	info.StreamStatus.ConfirmHTTPCompletion()
 	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() {
 		logger.LogInfo(c, fmt.Sprintf("stream ended: %s", info.StreamStatus.Summary()))
 	} else {

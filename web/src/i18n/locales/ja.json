@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Downstream disconnected": "下流の接続が切断されました",
+    "Upstream failed": "上流でエラーが発生しました",
+    "Downstream write failed": "下流への書き込み失敗",
+    "Missing final event": "終了イベントなし",
+    "Upstream read failed": "上流からの読み取り中断",
+    "Response canceled": "応答がキャンセルされました",
+    "Stream interrupted": "ストリーム中断",
+    "Missing usage receipt": "使用量の通知なし",
+    "Usage received": "使用量を受信済み",
     "Cache read ratio": "キャッシュ読取率",
     "Request hits": "リクエストヒット率",
     "Billed per call": "呼び出し課金",

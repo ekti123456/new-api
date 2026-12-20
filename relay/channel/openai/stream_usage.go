@@ -23,7 +23,7 @@ func scanOpenAIStream(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 			sr.Stop(failure)
 			return
 		}
-		handle(data, sr)
+		handle(helper.NormalizeOpenAIEvent(sr.EventName, data), sr)
 	}, readUsage)
 	return channel.VerifiedCodexStreamBlock(resp, "")
 }

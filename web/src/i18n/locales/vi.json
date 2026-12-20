@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Downstream disconnected": "Kết nối phía máy khách đã ngắt",
+    "Upstream failed": "Lỗi từ dịch vụ nguồn",
+    "Downstream write failed": "Không thể gửi dữ liệu cho máy khách",
+    "Missing final event": "Thiếu sự kiện kết thúc",
+    "Upstream read failed": "Đọc dữ liệu từ nguồn bị gián đoạn",
+    "Response canceled": "Đã hủy phản hồi",
+    "Stream interrupted": "Luồng bị ngắt",
+    "Missing usage receipt": "Không nhận được dữ liệu sử dụng",
+    "Usage received": "Đã nhận dữ liệu sử dụng",
     "Cache read ratio": "Tỷ lệ đọc bộ nhớ đệm",
     "Request hits": "Yêu cầu trúng",
     "Billed per call": "Theo lượt",

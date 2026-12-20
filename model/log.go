@@ -577,7 +577,7 @@ func filterUsageLogType(tx *gorm.DB, logType int) *gorm.DB {
 	status := field("stream_status.status")
 	reason := field("stream_status.end_reason")
 	return tx.Where("(logs.type = ? OR (logs.type = ? AND logs.is_stream = ? AND ("+
-		terminal+" IN ('error','response.failed') OR ("+status+" = 'error' AND "+
+		terminal+" IN ('error','response.failed','response.error') OR ("+status+" = 'error' AND "+
 		reason+" IN ('eof','scanner_error','timeout','panic') AND COALESCE("+terminal+", '') = ''))))",
 		LogTypeError, LogTypeConsume, true)
 }

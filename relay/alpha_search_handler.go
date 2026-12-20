@@ -84,6 +84,11 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+		// A gateway search timeout may follow an already executed tool. It
+		// must not spend another search budget on a different channel.
+		if httpResp.StatusCode == http.StatusGatewayTimeout && newAPIError.GetErrorCode() == "upstream_search_timeout" {
+			types.ErrOptionWithSkipRetry()(newAPIError)
+		}
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return newAPIError
 	}

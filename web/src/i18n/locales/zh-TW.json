@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Downstream disconnected": "下游已中斷",
+    "Upstream failed": "上游傳回失敗",
+    "Downstream write failed": "下游寫入失敗",
+    "Missing final event": "缺少結束訊框",
+    "Upstream read failed": "上游讀取中斷",
+    "Response canceled": "回應已取消",
+    "Stream interrupted": "串流回應中斷",
+    "Missing usage receipt": "未收到用量回條",
+    "Usage received": "已收到用量回條",
     "Cache read ratio": "快取讀取占比",
     "Request hits": "請求命中",
     "Billed per call": "按次計費",

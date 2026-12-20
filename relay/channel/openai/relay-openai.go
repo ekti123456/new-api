@@ -184,6 +184,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 		info.StreamStatus.SetUsageSource("estimated")
 	}
+	defer helper.BeginStreamWrite(c)()
 	if info.RelayFormat != types.RelayFormatOpenAI {
 		if last != "" {
 			HandleFinalResponse(c, info, last, final.id, created, model, fingerprint, usage, final.usage != nil)
