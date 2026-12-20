@@ -96,7 +96,8 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 		return types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
-	// Upstream alpha search returns no usage; bill one web_search_preview call.
+	// The internal search observation is administrative only. Bill exactly one
+	// web_search_preview and never pass those counters into model settlement.
 	if info.ResponsesUsageInfo == nil {
 		info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{
 			BuiltInTools: make(map[string]*relaycommon.BuildInToolInfo),

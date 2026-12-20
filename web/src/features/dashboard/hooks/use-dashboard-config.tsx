@@ -75,7 +75,7 @@ export function useModelStatCardsConfig(): StatCardConfig[] {
     },
     {
       key: 'cache',
-      title: t('Cache hit rate'),
+      title: t('Cache read ratio'),
       description: t('Cache reads / input tokens'),
       icon: Database,
       iconTone: 'chart-3',

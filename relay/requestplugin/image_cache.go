@@ -36,6 +36,7 @@ type imageResultCache struct {
 	bytes, limit int64
 	ttl          time.Duration
 	timer        *time.Timer
+	history      imageHistory
 }
 
 func newImageResultCache(limit int64, ttl time.Duration) *imageResultCache {
@@ -115,6 +116,22 @@ func (c *imageResultCache) publish(e *imageFlight, image *encodedImage) {
 	}
 }
 
+// Hash in bounded chunks. A request which checked the history policy
+// already has this digest. It never becomes part of an audit record.
+func (m *inlineMedia) digest() [32]byte {
+	if m.sha == [32]byte{} {
+		var chunk [32 << 10]byte
+		h := sha256.New()
+		for s := m.data; len(s) > 0; {
+			n := copy(chunk[:], s)
+			h.Write(chunk[:n])
+			s = s[n:]
+		}
+		h.Sum(m.sha[:0])
+	}
+	return m.sha
+}
+
 // compress coalesces a batch before the process semaphore. Every batch
 // publishes its own jobs before waiting for any other batch, so overlapping
 // requests in opposite image order cannot deadlock or consume extra slots.
@@ -132,8 +149,7 @@ func (p *imageReencodePool) compress(ctx context.Context, media []inlineMedia, e
 	var owners, waiting []job
 	var work []requestpatch.Effect
 	var duplicates [][2]int
-	// Hash in bounded chunks to avoid allocating a second full-size string.
-	var chunk [32 << 10]byte
+
 	for i, effect := range effects {
 		if err := ctx.Err(); err != nil {
 			results[i].err = err
@@ -144,13 +160,7 @@ func (p *imageReencodePool) compress(ctx context.Context, media []inlineMedia, e
 			continue
 		}
 		key := imageCacheKey{scope: scope, version: version, format: effect.Format, quality: effect.Quality, maxSide: effect.MaxSide}
-		h := sha256.New()
-		for s := item.data; len(s) > 0; {
-			n := copy(chunk[:], s)
-			h.Write(chunk[:n])
-			s = s[n:]
-		}
-		h.Sum(key.digest[:0])
+		key.digest = media[effect.Media].digest()
 		if prior, ok := seen[key]; ok {
 			duplicates = append(duplicates, [2]int{i, prior})
 			stats.Duplicates++

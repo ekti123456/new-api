@@ -29,6 +29,8 @@ func TestInputCacheUsage(t *testing.T) {
 		{"empty", 0, map[string]any{"cache_tokens": 0}, 0, 0, 0},
 		{"invalid", 10, map[string]any{"cache_tokens": 12}, 0, 0, 0},
 		{"negative reads", 10, map[string]any{"cache_tokens": -1}, 0, 0, 0},
+		{"explicit compaction", 10, map[string]any{"cache_tokens": 4, "cache_usage_compact": true}, 0, 0, 0},
+		{"per call search", 10, map[string]any{"cache_tokens": 4, "cache_usage_per_call": true}, 0, 0, 0},
 		{"pending", 10, map[string]any{"cache_tokens": 4, "usage_pending_review": true}, 0, 0, 0},
 		{"estimated", 10, map[string]any{"cache_tokens": 0, "cache_usage_unavailable": true}, 0, 0, 0},
 	} {
@@ -78,6 +80,8 @@ func TestQuotaCacheUsageByUserAndTime(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, mine, 1)
 	assert.Equal(t, 3, mine[0].Count)
+	assert.EqualValues(t, 3, mine[0].CacheSampleRequests)
+	assert.EqualValues(t, 1, mine[0].CacheHitRequests)
 	assert.Equal(t, 930, mine[0].TokenUsed)
 	assert.Equal(t, CacheUsage{CacheInputTokens: 1000, CacheReadTokens: 100}, mine[0].CacheUsage)
 	byName, err := GetAllQuotaDates(at, at+3599, "reader")
@@ -86,6 +90,8 @@ func TestQuotaCacheUsageByUserAndTime(t *testing.T) {
 	all, err := GetAllQuotaDates(at, at+3599, "")
 	require.NoError(t, err)
 	require.Len(t, all, 1)
+	assert.EqualValues(t, 4, all[0].CacheSampleRequests)
+	assert.EqualValues(t, 2, all[0].CacheHitRequests)
 	assert.Equal(t, CacheUsage{CacheInputTokens: 3000, CacheReadTokens: 1800}, all[0].CacheUsage)
 	grouped, err := GetQuotaDataGroupByUser(at, at+3599)
 	require.NoError(t, err)

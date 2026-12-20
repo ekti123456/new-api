@@ -99,6 +99,15 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 
 	adminInfo := make(map[string]interface{})
+	if relayInfo.StreamRead != nil && relayInfo.IsStream {
+		adminInfo["stream_read"] = relayInfo.StreamRead
+	}
+	if relayInfo.SearchObservation != nil {
+		adminInfo["internal_search_usage"] = relayInfo.SearchObservation
+	}
+	if relayInfo.ResponsesRound != nil {
+		adminInfo["ws_round"] = relayInfo.ResponsesRound
+	}
 	if relayInfo.ResponsesHistory != nil {
 		adminInfo["responses_history"] = relayInfo.ResponsesHistory
 	}

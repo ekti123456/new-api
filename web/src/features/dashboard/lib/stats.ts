@@ -44,6 +44,8 @@ export function calculateDashboardStats(data: QuotaDataItem[]) {
     totalQuota: 0,
     totalCount: 0,
     totalTokens: 0,
+    cacheSamples: 0,
+    cacheHits: 0,
     cacheInput: 0,
     cacheRead: 0,
   }
@@ -52,10 +54,24 @@ export function calculateDashboardStats(data: QuotaDataItem[]) {
     totals.totalCount += Number(item.count) || 0
     totals.totalTokens += Number(item.token_used) || 0
     addCache(totals, item)
+    const samples = Number(item.cache_sample_requests)
+    const hits = Number(item.cache_hit_requests)
+    if (
+      cacheHitRate(hits, samples) !== null &&
+      samples <= Number(item.count) &&
+      cacheHitRate(
+        Number(item.cache_read_tokens),
+        Number(item.cache_input_tokens)
+      ) !== null
+    ) {
+      totals.cacheSamples += samples
+      totals.cacheHits += hits
+    }
   }
   return {
     ...totals,
     cacheHitRate: cacheHitRate(totals.cacheRead, totals.cacheInput),
+    requestHitRate: cacheHitRate(totals.cacheHits, totals.cacheSamples),
   }
 }
 

@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Cache read ratio": "Tỷ lệ đọc bộ nhớ đệm",
+    "Request hits": "Yêu cầu trúng",
+    "Billed per call": "Theo lượt",
+    "Internal search usage": "Lượng dùng nội bộ của tìm kiếm",
+    "Turn {{turn}} · Attempt {{attempt}}": "Lượt {{turn}} · Lần thử {{attempt}}",
+    "Handshake only": "Chỉ kết nối",
+    "Handshake ID": "ID kết nối",
+    "History in / out": "Lịch sử vào / ra",
     "Image compression": "Nén ảnh",
     "Skipped below {{limit}} MiB": "Bỏ qua khi dưới {{limit}} MiB",
     "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "Đã chọn {{total}} · trúng bộ nhớ đệm {{hits}} · trùng lặp {{duplicates}} · tác vụ dùng chung {{shared}}",

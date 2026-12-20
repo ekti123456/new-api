@@ -119,6 +119,7 @@ type RelayInfo struct {
 	StartTime                  time.Time
 	FirstResponseTime          time.Time
 	CodexUpstreamFirstResponse *UpstreamFirstResponseTiming
+	StreamRead                 *StreamReadEvidence
 	isFirstResponse            bool
 	//SendLastReasoningResponse bool
 	IsStream               bool
@@ -203,6 +204,8 @@ type RelayInfo struct {
 	BillingRequestDiagnostic *BillingRequestDiagnostic
 	CodexBilling             *CodexBillingObservation
 	ResponsesHistory         *ResponsesHistoryCounts
+	ResponsesRound           *ResponsesRoundLink
+	SearchObservation        *InternalSearchUsage
 
 	Request dto.Request
 
@@ -1130,6 +1133,36 @@ type OriginTaskRef struct {
 	Action         string
 	Status         string
 	Data           []byte
+}
+
+// StreamReadEvidence is only attached to slow or interrupted streams. All
+// times are measured locally at this hop, independently of token accounting.
+type StreamReadEvidence struct {
+	ElapsedMS      int64  `json:"elapsed_ms"`
+	LastDataAt     int64  `json:"last_data_at_unix_ms,omitempty"`
+	LastLineAt     int64  `json:"last_line_at_unix_ms,omitempty"`
+	ParentDeadline int64  `json:"parent_deadline_unix_ms,omitempty"`
+	IdleLimitMS    int64  `json:"idle_limit_ms,omitempty"`
+	ProtocolMajor  int    `json:"http_major,omitempty"`
+	Cancel         string `json:"cancel_source,omitempty"`
+	Reset          string `json:"reset_observed,omitempty"`
+}
+
+// InternalSearchUsage is an administrative receipt, never a billing input.
+type InternalSearchUsage struct {
+	Input  int `json:"input_tokens"`
+	Cached int `json:"cached_tokens"`
+	Output int `json:"output_tokens"`
+}
+
+// ResponsesRoundLink is a diagnostic attachment only. Turn counts forwarded
+// frames, so requests rejected before dispatch need not consume a turn.
+type ResponsesRoundLink struct {
+	Handshake string `json:"handshake_request_id"`
+	Request   string `json:"request_id"`
+	Turn      int64  `json:"turn"`
+	Attempt   int    `json:"attempt"`
+	Link      string `json:"link"`
 }
 
 // ResponsesHistoryCounts contains only envelope sizes for authenticated

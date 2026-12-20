@@ -12,18 +12,22 @@ import (
 // QuotaData 柱状图数据
 type QuotaData struct {
 	CacheUsage `gorm:"embedded"`
-	Id         int    `json:"id"`
-	UserID     int    `json:"user_id" gorm:"index"`
-	Username   string `json:"username" gorm:"index:idx_qdt_model_user_name,priority:2;size:64;default:''"`
-	ModelName  string `json:"model_name" gorm:"index:idx_qdt_model_user_name,priority:1;size:64;default:''"`
-	CreatedAt  int64  `json:"created_at" gorm:"bigint;index:idx_qdt_created_at,priority:2"`
-	UseGroup   string `json:"use_group" gorm:"index;size:64;default:''"`
-	TokenID    int    `json:"token_id" gorm:"index;default:0"`
-	ChannelID  int    `json:"channel_id" gorm:"index;default:0"`
-	NodeName   string `json:"node_name" gorm:"index;size:64;default:''"`
-	TokenUsed  int    `json:"token_used" gorm:"default:0"`
-	Count      int    `json:"count" gorm:"default:0"`
-	Quota      int    `json:"quota" gorm:"default:0"`
+	// Count only classifiable requests. Older hourly aggregates keep their
+	// token totals without inferring a request count from the billing count.
+	CacheSampleRequests int64  `json:"cache_sample_requests" gorm:"type:bigint;not null;default:0"`
+	CacheHitRequests    int64  `json:"cache_hit_requests" gorm:"type:bigint;not null;default:0"`
+	Id                  int    `json:"id"`
+	UserID              int    `json:"user_id" gorm:"index"`
+	Username            string `json:"username" gorm:"index:idx_qdt_model_user_name,priority:2;size:64;default:''"`
+	ModelName           string `json:"model_name" gorm:"index:idx_qdt_model_user_name,priority:1;size:64;default:''"`
+	CreatedAt           int64  `json:"created_at" gorm:"bigint;index:idx_qdt_created_at,priority:2"`
+	UseGroup            string `json:"use_group" gorm:"index;size:64;default:''"`
+	TokenID             int    `json:"token_id" gorm:"index;default:0"`
+	ChannelID           int    `json:"channel_id" gorm:"index;default:0"`
+	NodeName            string `json:"node_name" gorm:"index;size:64;default:''"`
+	TokenUsed           int    `json:"token_used" gorm:"default:0"`
+	Count               int    `json:"count" gorm:"default:0"`
+	Quota               int    `json:"quota" gorm:"default:0"`
 }
 
 type QuotaDataLogParams struct {
@@ -74,6 +78,8 @@ func logQuotaDataCache(quotaData *QuotaData) {
 		cachedQuotaData.Quota += quota
 		cachedQuotaData.TokenUsed += tokenUsed
 		cachedQuotaData.CacheUsage.Add(quotaData.CacheUsage)
+		cachedQuotaData.CacheSampleRequests += quotaData.CacheSampleRequests
+		cachedQuotaData.CacheHitRequests += quotaData.CacheHitRequests
 		quotaData = cachedQuotaData
 	}
 	CacheQuotaData[key] = quotaData
@@ -97,6 +103,14 @@ func LogQuotaData(params QuotaDataLogParams) {
 		TokenUsed:  params.TokenUsed,
 	}
 
+	if params.CacheInputTokens > 0 && params.CacheReadTokens >= 0 && params.CacheReadTokens <= params.CacheInputTokens {
+		quotaData.CacheSampleRequests = 1
+		if params.CacheReadTokens > 0 {
+			quotaData.CacheHitRequests = 1
+		}
+	} else {
+		quotaData.CacheUsage = CacheUsage{}
+	}
 	CacheQuotaDataLock.Lock()
 	defer CacheQuotaDataLock.Unlock()
 	logQuotaDataCache(quotaData)
@@ -134,18 +148,20 @@ func increaseQuotaData(quotaData *QuotaData) {
 		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
 			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
 		Updates(map[string]interface{}{
-			"count":              gorm.Expr("count + ?", quotaData.Count),
-			"quota":              gorm.Expr("quota + ?", quotaData.Quota),
-			"token_used":         gorm.Expr("token_used + ?", quotaData.TokenUsed),
-			"cache_input_tokens": gorm.Expr("cache_input_tokens + ?", quotaData.CacheInputTokens),
-			"cache_read_tokens":  gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
+			"count":                 gorm.Expr("count + ?", quotaData.Count),
+			"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
+			"token_used":            gorm.Expr("token_used + ?", quotaData.TokenUsed),
+			"cache_sample_requests": gorm.Expr("cache_sample_requests + ?", quotaData.CacheSampleRequests),
+			"cache_hit_requests":    gorm.Expr("cache_hit_requests + ?", quotaData.CacheHitRequests),
+			"cache_input_tokens":    gorm.Expr("cache_input_tokens + ?", quotaData.CacheInputTokens),
+			"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
 		}).Error
 	if err != nil {
 		common.SysLog(fmt.Sprintf("increaseQuotaData error: %s", err))
 	}
 }
 
-const quotaTokenSums = "sum(token_used) as token_used, sum(cache_input_tokens) as cache_input_tokens, sum(cache_read_tokens) as cache_read_tokens"
+const quotaTokenSums = "sum(token_used) as token_used, sum(cache_input_tokens) as cache_input_tokens, sum(cache_read_tokens) as cache_read_tokens, sum(cache_sample_requests) as cache_sample_requests, sum(cache_hit_requests) as cache_hit_requests"
 
 func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {
 	var quotaDatas []*QuotaData

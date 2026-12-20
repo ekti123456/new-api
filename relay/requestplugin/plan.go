@@ -406,14 +406,21 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 				threshold = int(value.Num)
 			}
 			step.ImageCompression = &relaycommon.ImageCompressionStats{BodyBytes: len(outcome.Body), MinRequestMiB: threshold}
-			if len(outcome.Body) < threshold<<20 {
+			if len(outcome.Body) < threshold<<20 && (call.imageScope == [32]byte{} || processImageEncoders().cache == nil) {
 				step.Action, step.ImageCompression.Skipped = "skip", true
 				outcome.Steps = append(outcome.Steps, step)
 				continue
 			}
 		}
 		started := time.Now()
-		next, class, err := p.runInstance(ctx, call, instance, plugin, outcome.Body, outcome.Headers, step.ImageCompression)
+		var history imagePolicyBatch
+		next, class, err := p.runInstance(ctx, call, instance, plugin, outcome.Body, outcome.Headers, step.ImageCompression, &history)
+		history.finish(next.record.Media)
+		if step.ImageCompression != nil && step.ImageCompression.Skipped {
+			step.Action = "skip"
+			outcome.Steps = append(outcome.Steps, step)
+			continue
+		}
 		step.DurationMS = time.Since(started).Milliseconds()
 		for _, finding := range next.findings {
 			step.Findings = append(step.Findings, relaycommon.RequestPluginFinding{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
@@ -472,9 +479,23 @@ type change struct {
 
 // runInstance calls one instance on body and checks its effects. The error
 // class names the failure for the audit.
-func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body []byte, headers []requestpatch.Effect, imageStats *relaycommon.ImageCompressionStats) (change, string, error) {
+func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body []byte, headers []requestpatch.Effect, imageStats *relaycommon.ImageCompressionStats, history *imagePolicyBatch) (change, string, error) {
 	view, media := body, []inlineMedia(nil)
-	if call.form == nil {
+	if imageStats != nil && imageStats.MinRequestMiB > 0 && call.imageScope != [32]byte{} && processImageEncoders().cache != nil {
+		above := len(body) >= imageStats.MinRequestMiB<<20
+		if above {
+			view, media = scanMedia(body)
+		} else {
+			media = historyMedia(body)
+		}
+		if !history.prepare(processImageEncoders().cache, call, instance.ID, plugin.Meta.Version, instance.Config, media, imageStats, above) {
+			imageStats.Skipped = true
+			return change{body: body}, "", nil
+		}
+		if !above {
+			view, _ = scanMedia(body)
+		}
+	} else if call.form == nil {
 		view, media = scanMedia(body)
 	}
 	request := jsplugin.TransformRequest{Body: view, Summary: call.Summary, Form: call.form != nil}
@@ -482,6 +503,11 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		request.Headers = queuedHeaders(headers)
 	}
 	for index, item := range media {
+		// History pinned to its original representation must not consume the
+		// plugin's 32-effect limit and crowd new images out of the request.
+		if len(history.allowed) > 0 && !history.allowed[index] {
+			continue
+		}
 		entry := jsplugin.TransformMedia{Index: index, Path: item.path, MimeType: item.mime, Bytes: item.size()}
 		if call.Stage == StageOutbound {
 			entry.Width, entry.Height = item.dimensions()
@@ -541,6 +567,11 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 	}
 	if err != nil {
 		return change{}, errorInvalidEffect, err
+	}
+	if len(history.allowed) > 0 {
+		effects = slices.DeleteFunc(effects, func(effect requestpatch.Effect) bool {
+			return effect.Type == requestpatch.EffectMediaReencode && effect.Media >= 0 && effect.Media < len(history.allowed) && !history.allowed[effect.Media]
+		})
 	}
 	next.effects = len(effects)
 	// mediaOps are the json.patch operations of media.reencode and

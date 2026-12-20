@@ -59,7 +59,7 @@ function formatStatNumber(value: number, locale: Intl.LocalesArgument) {
 }
 
 export function LogStatCards(props: LogStatCardsProps) {
-  const { i18n } = useTranslation()
+  const { t, i18n } = useTranslation()
   const statCardsConfig = useModelStatCardsConfig()
   const user = useAuthStore((state) => state.auth.user)
   const isAdmin = !!(user?.role && user.role >= 10)
@@ -145,6 +145,16 @@ export function LogStatCards(props: LogStatCardsProps) {
       value: formatted.displayValue,
       fullValue: formatted.fullValue,
       desc: config.description,
+      cache:
+        config.key === 'cache' && stats
+          ? {
+              rate: formatCacheHitRate(stats.requestHitRate),
+              counts:
+                stats.cacheSamples > 0
+                  ? `${stats.cacheHits.toLocaleString(locale)} / ${stats.cacheSamples.toLocaleString(locale)}`
+                  : '',
+            }
+          : undefined,
       icon: config.icon,
       iconTone: config.iconTone,
     }
@@ -183,9 +193,23 @@ export function LogStatCards(props: LogStatCardsProps) {
                 >
                   {it.value}
                 </div>
-                <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
-                  {it.desc}
-                </div>
+                {it.cache ? (
+                  <div className='mt-1 flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs tabular-nums'>
+                    <span className='text-muted-foreground'>
+                      {t('Request hits')}
+                    </span>
+                    <span className='font-medium'>{it.cache.rate}</span>
+                    {it.cache.counts && (
+                      <span className='text-muted-foreground whitespace-nowrap'>
+                        {it.cache.counts}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
+                    {it.desc}
+                  </div>
+                )}
               </>
             )
           }

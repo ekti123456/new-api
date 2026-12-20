@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Cache read ratio": "Part des tokens en cache",
+    "Request hits": "Requêtes en cache",
+    "Billed per call": "À l’appel",
+    "Internal search usage": "Utilisation interne de la recherche",
+    "Turn {{turn}} · Attempt {{attempt}}": "Tour {{turn}} · Essai {{attempt}}",
+    "Handshake only": "Connexion seule",
+    "Handshake ID": "ID de connexion",
+    "History in / out": "Historique entrant / sortant",
     "Image compression": "Compression des images",
     "Skipped below {{limit}} MiB": "Ignorée en dessous de {{limit}} MiB",
     "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "{{total}} sélectionnées · {{hits}} en cache · {{duplicates}} doublons · {{shared}} traitements partagés",

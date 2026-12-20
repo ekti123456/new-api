@@ -29,7 +29,7 @@ func (p RecordConsumeLogParams) inputCacheUsage() CacheUsage {
 	other := p.Other
 	// Providers may omit zero counters. A valid input with no reads is a miss.
 	read, ok := other["cache_tokens"].(int)
-	if (!ok && other["cache_tokens"] != nil) || read < 0 || p.PromptTokens < 0 || other["usage_pending_review"] == true || other["cache_usage_unavailable"] == true {
+	if (!ok && other["cache_tokens"] != nil) || read < 0 || p.PromptTokens < 0 || other["usage_pending_review"] == true || other["cache_usage_unavailable"] == true || other["cache_usage_per_call"] == true || other["cache_usage_compact"] == true {
 		return CacheUsage{}
 	}
 	input := int64(p.PromptTokens)

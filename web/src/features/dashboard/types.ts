@@ -31,6 +31,8 @@ export interface QuotaDataItem {
   token_used?: number
   cache_read_tokens?: number
   cache_input_tokens?: number
+  cache_sample_requests?: number
+  cache_hit_requests?: number
   count?: number
   quota?: number
 }

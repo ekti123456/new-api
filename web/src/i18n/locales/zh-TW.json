@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Cache read ratio": "快取讀取占比",
+    "Request hits": "請求命中",
+    "Billed per call": "按次計費",
+    "Internal search usage": "搜尋內部實測",
+    "Turn {{turn}} · Attempt {{attempt}}": "第 {{turn}} 輪 · 第 {{attempt}} 次嘗試",
+    "Handshake only": "僅握手關聯",
+    "Handshake ID": "握手請求編號",
+    "History in / out": "歷史項目（入 / 出）",
     "Image compression": "圖片壓縮",
     "Skipped below {{limit}} MiB": "未達 {{limit}} MiB，已略過",
     "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "選取 {{total}} 張 · 快取命中 {{hits}} 張 · 請求內去重 {{duplicates}} 張 · 並行重用 {{shared}} 張",

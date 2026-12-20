@@ -151,16 +151,22 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 	dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 
 	var items []ToolSurchargeItem
+	searchCounted := false
 
 	if relayInfo.ResponsesUsageInfo != nil {
 		for name, tool := range relayInfo.ResponsesUsageInfo.BuiltInTools {
 			if tool == nil {
 				continue
 			}
+			if (name == dto.BuildInToolWebSearchPreview || name == dto.BuildInToolWebSearch) && tool.CallCount > 0 {
+				searchCounted = true
+			}
 			items = collectToolSurchargeItem(items, name, tool.CallCount, summary.ModelName)
 		}
 	}
-	if !relayInfo.UsagePendingReview && relayInfo.RelayMode != relayconstant.RelayModeResponses &&
+	// The model suffix is only a fallback for legacy Chat. Alpha search
+	// and converted requests already report their completed tool calls.
+	if !searchCounted && !relayInfo.UsagePendingReview && relayInfo.RelayMode != relayconstant.RelayModeResponses &&
 		strings.HasSuffix(summary.ModelName, "search-preview") {
 		items = collectToolSurchargeItem(items, dto.BuildInToolWebSearchPreview, 1, summary.ModelName)
 	}
@@ -419,9 +425,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
-	cacheUnavailable := relayInfo.UsagePendingReview || relayInfo.EmptyUpstreamResponse ||
+	perCallSearch := relayInfo.RelayMode == relayconstant.RelayModeAlphaSearch
+	compact := relayInfo.RelayMode == relayconstant.RelayModeResponsesCompact
+	cacheUnavailable := perCallSearch || relayInfo.UsagePendingReview || relayInfo.EmptyUpstreamResponse ||
+		billingUsage == nil || billingUsage.CacheReadUnreported && billingUsage.PromptTokensDetails.CachedTokens == 0 ||
 		relayInfo.StreamStatus.DeliverySnapshot().UsageSource == "estimated"
-	if originUsage != nil && !cacheUnavailable {
+	if !cacheUnavailable && !compact {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, billingUsage, relayInfo.GetFinalRequestRelayFormat())
 	}
 
@@ -507,6 +516,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	if relayInfo.UsagePendingReview {
 		other["usage_pending_review"] = true
+	}
+	if perCallSearch {
+		other["cache_usage_per_call"] = true
+	}
+	if compact {
+		// Keep the actual receipt on the detail row, outside regular-turn ratios.
+		other["cache_usage_compact"] = true
 	}
 	if cacheUnavailable {
 		other["cache_usage_unavailable"] = true

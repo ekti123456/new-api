@@ -70,17 +70,18 @@ type newAPIPolicyEnforcementConfig struct {
 }
 
 type newAPIPolicyRequestContext struct {
-	ErrorAttempt    *common2.CodexUpstreamErrorAttempt
-	DispatchAttempt *common2.CodexDispatchAttempt
-	RequestID       string
-	LogRequestID    string
-	UserID          int
-	ClientIP        string
-	InstallationID  string
-	PlatformID      string
-	ChannelID       int
-	Secret          string
-	Enforcement     newAPIPolicyEnforcementConfig
+	ErrorAttempt     *common2.CodexUpstreamErrorAttempt
+	DispatchAttempt  *common2.CodexDispatchAttempt
+	RequestID        string
+	LogRequestID     string
+	SearchBodyDigest string
+	UserID           int
+	ClientIP         string
+	InstallationID   string
+	PlatformID       string
+	ChannelID        int
+	Secret           string
+	Enforcement      newAPIPolicyEnforcementConfig
 }
 
 // NewAPIPolicyConnection keeps the verified handshake binding for a persistent
@@ -88,6 +89,7 @@ type newAPIPolicyRequestContext struct {
 type NewAPIPolicyConnection struct {
 	request      newAPIPolicyRequestContext
 	reviewFrames bool
+	signedRounds bool
 	nextTurn     int64
 }
 
@@ -101,20 +103,45 @@ func CaptureNewAPIPolicyConnection(c *gin.Context) *NewAPIPolicyConnection {
 		return nil
 	}
 	request.ErrorAttempt, request.DispatchAttempt = nil, nil
-	return &NewAPIPolicyConnection{request: request, reviewFrames: c.GetBool("codex_review_frames")}
+	return &NewAPIPolicyConnection{request: request, reviewFrames: c.GetBool("codex_review_frames"), signedRounds: c.GetBool("codex_signed_rounds")}
 }
 
 // ReviewFrame signs the exact outgoing create against this handshake and turn.
 func (connection *NewAPIPolicyConnection) ReviewFrame(c *gin.Context, body []byte) ([]byte, error) {
+	return connection.ReviewFrameWithInfo(c, body, nil)
+}
+
+// ReviewFrameWithInfo binds the local per-request log ID to this exact
+// create. Preserve the original handshake identity for policy responses.
+func (connection *NewAPIPolicyConnection) ReviewFrameWithInfo(c *gin.Context, body []byte, info *relaycommon.RelayInfo) ([]byte, error) {
 	if connection == nil || !connection.reviewFrames {
 		return body, nil
 	}
 	enabled := common2.GetContextKeyBool(c, constant.ContextKeyCYBCodexReview)
-	canonical := fmt.Sprintf("review-frame-v1\n%s\n%d\n%t\n%x", connection.request.RequestID, connection.nextTurn, enabled, sha256.Sum256(body))
-	signature := newAPIHMAC(connection.request.Secret, canonical)
-	result, err := sjson.SetBytes(body, "__newapi_review", map[string]any{"enabled": enabled, "signature": signature})
+	link := relaycommon.ResponsesRoundLink{Handshake: connection.request.RequestID, Request: c.GetString(common2.RequestIdKey), Turn: connection.nextTurn + 1, Attempt: 1, Link: "signed_handshake"}
+	if info != nil && info.RetryIndex > 0 {
+		link.Attempt += info.RetryIndex
+	}
+	fields := map[string]any{"enabled": enabled}
+	digest := sha256.Sum256(body)
+	var canonical string
+	if connection.signedRounds {
+		if link.Request == "" || len(link.Request) > 64 || strings.ContainsAny(link.Request, "\r\n") || link.Attempt > 1_000_000 || link.Attempt < 1 {
+			return nil, fmt.Errorf("invalid websocket request metadata")
+		}
+		link.Link = "signed_round"
+		fields["request_id"], fields["attempt"] = link.Request, link.Attempt
+		canonical = fmt.Sprintf("review-frame-v2\n%s\n%d\n%t\n%s\n%d\n%x", link.Handshake, connection.nextTurn, enabled, link.Request, link.Attempt, digest)
+	} else {
+		canonical = fmt.Sprintf("review-frame-v1\n%s\n%d\n%t\n%x", link.Handshake, connection.nextTurn, enabled, digest)
+	}
+	fields["signature"] = newAPIHMAC(connection.request.Secret, canonical)
+	result, err := sjson.SetBytes(body, "__newapi_review", fields)
 	if err == nil {
 		connection.nextTurn++
+		if info != nil {
+			info.ResponsesRound = &link
+		}
 	}
 	return result, err
 }
@@ -145,6 +172,8 @@ type newAPIPolicyMeta struct {
 	UARouted               bool `json:"ua_routed,omitempty"`
 	CYBReview              bool `json:"cyb_review"`
 	ReviewFrames           bool `json:"review_frames,omitempty"`
+	SignedRounds           bool `json:"signed_rounds,omitempty"`
+	SearchObservation      bool `json:"search_observation,omitempty"`
 	IndependentRootVersion int  `json:"independent_root_version,omitempty"`
 	// Policy ancestry is signed only for lock enforcement, never account routing.
 	PolicyParentSessionID string `json:"policy_parent_session_id,omitempty"`
@@ -303,9 +332,11 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	}, "\n")
 
 	meta := newAPIPolicyMeta{
-		UARouted:     info.ChannelId > 0 && common2.GetContextKeyBool(c, constant.ContextKeyChannelAffinityUserAgentRouted),
-		ReviewFrames: method == http.MethodGet && c.GetBool("responses_websocket"),
-		CYBReview:    common2.GetContextKeyBool(c, constant.ContextKeyCYBCodexReview),
+		UARouted:          info.ChannelId > 0 && common2.GetContextKeyBool(c, constant.ContextKeyChannelAffinityUserAgentRouted),
+		ReviewFrames:      method == http.MethodGet && c.GetBool("responses_websocket"),
+		SignedRounds:      method == http.MethodGet && c.GetBool("responses_websocket"),
+		SearchObservation: method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/alpha/search"),
+		CYBReview:         common2.GetContextKeyBool(c, constant.ContextKeyCYBCodexReview),
 		PreserveUpstreamSource: common2.GetContextKeyInt(c, constant.ContextKeyUserId) == info.UserId &&
 			common2.GetContextKeyInt(c, constant.ContextKeyUserStatus) == common2.UserStatusEnabled &&
 			common2.GetContextKeyInt(c, constant.ContextKeyUserRole) >= common2.RoleAdminUser,
@@ -409,10 +440,15 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	req.Header.Set("X-NewAPI-Signature", newAPIHMAC(binding.Secret, canonical))
 	req.Header.Set("X-NewAPI-Policy-Meta", encodedMeta)
 	req.Header.Set("X-NewAPI-Policy-Meta-Signature", newAPIHMAC(binding.Secret, metaCanonical))
+	searchDigest := ""
+	if meta.SearchObservation {
+		searchDigest = bodyDigest
+	}
 	requestContext := newAPIPolicyRequestContext{
-		ErrorAttempt:    common2.CodexUpstreamErrorAttemptForContext(c),
-		DispatchAttempt: common2.CodexDispatchAttemptForContext(c),
-		RequestID:       requestID, UserID: info.UserId, ClientIP: clientIP, InstallationID: c.GetString(common2.CodexPolicyDeviceContextKey),
+		SearchBodyDigest: searchDigest,
+		ErrorAttempt:     common2.CodexUpstreamErrorAttemptForContext(c),
+		DispatchAttempt:  common2.CodexDispatchAttemptForContext(c),
+		RequestID:        requestID, UserID: info.UserId, ClientIP: clientIP, InstallationID: c.GetString(common2.CodexPolicyDeviceContextKey),
 		PlatformID: binding.PlatformID, ChannelID: info.ChannelId, Secret: binding.Secret,
 		Enforcement: cfg.Enforcement,
 	}
@@ -892,7 +928,7 @@ func Codex2ImageScope(c *gin.Context, info *relaycommon.RelayInfo) ([32]byte, bo
 		return [32]byte{}, true
 	}
 	// Keep sibling agents, users, tokens and channel retries in separate scopes.
-	key := fmt.Sprintf("%d/%d/%d/%q/%q", info.UserId, info.TokenId, info.ChannelId, session.rootID, session.threadID)
+	key := fmt.Sprintf("img.v2/%d/%d/%d/%q/%q/%q/%x", info.UserId, info.TokenId, info.ChannelId, session.rootID, session.threadID, info.ChannelBaseUrl, sha256.Sum256([]byte(info.ApiKey)))
 	return sha256.Sum256([]byte(key)), true
 }
 

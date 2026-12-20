@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Cache read ratio": "Cache read ratio",
+    "Request hits": "Request hits",
+    "Billed per call": "Billed per call",
+    "Internal search usage": "Internal search usage",
+    "Turn {{turn}} · Attempt {{attempt}}": "Turn {{turn}} · Attempt {{attempt}}",
+    "Handshake only": "Handshake only",
+    "Handshake ID": "Handshake ID",
+    "History in / out": "History in / out",
     "Image compression": "Image compression",
     "Skipped below {{limit}} MiB": "Skipped below {{limit}} MiB",
     "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared",

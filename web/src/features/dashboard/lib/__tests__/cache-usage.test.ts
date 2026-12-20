@@ -76,3 +76,45 @@ it('keeps dashboard requests scoped to the signed-in user and passes admin filte
   await getUserQuotaDates(filtered, true)
   expect(get).toHaveBeenLastCalledWith('/api/data', { params: filtered })
 })
+
+it('keeps measured requests separate from input weighting and historical totals', () => {
+  const values = calculateDashboardStats([
+    {
+      created_at: hour,
+      count: 3,
+      cache_input_tokens: 100,
+      cache_read_tokens: 80,
+      cache_sample_requests: 1,
+      cache_hit_requests: 1,
+    },
+    {
+      created_at: hour,
+      count: 4,
+      cache_input_tokens: 900,
+      cache_read_tokens: 0,
+      cache_sample_requests: 1,
+      cache_hit_requests: 0,
+    },
+    { created_at: hour, count: 100 },
+  ])
+  expect(values).toMatchObject({
+    totalCount: 107,
+    cacheHitRate: 8,
+    requestHitRate: 50,
+    cacheHits: 1,
+    cacheSamples: 2,
+  })
+  expect(calculateDashboardStats(rows).requestHitRate).toBeNull()
+  expect(
+    calculateDashboardStats([
+      {
+        created_at: hour,
+        count: 1,
+        cache_input_tokens: 7,
+        cache_read_tokens: 0,
+        cache_sample_requests: 1,
+        cache_hit_requests: 0,
+      },
+    ]).requestHitRate
+  ).toBe(0)
+})

@@ -18,8 +18,8 @@ export const meta = {
         type: "integer",
         title: { en: "Minimum Codex2 Responses request size (MiB)", zh: "Codex2 Responses 最小请求体大小（MiB）" },
         description: {
-          en: "Skip image compression below this total JSON size on bound Codex2 Responses channels. At or above it, use the image rules below. Set 0 to use only the image rules.",
-          zh: "仅对已绑定的 Codex2 Responses 请求生效。完整 JSON 小于此值时保留原图，达到后按下方单图规则处理。填 0 始终按单图规则处理。",
+          en: "On bound Codex2 Responses channels this threshold applies to new images. Cached images in a verified conversation retain their previous representation. Set 0 to always use the image rules.",
+          zh: "仅对已绑定的 Codex2 Responses 请求生效。新增图片在完整 JSON 达到此大小后按单图规则处理。已验证会话的历史图片在缓存有效期内保持原样。填 0 始终按单图规则处理。",
         },
         minimum: 0,
         maximum: 128,

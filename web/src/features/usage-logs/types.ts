@@ -122,6 +122,23 @@ export interface LogOtherData {
   request_plugins?: RequestPluginRecordItem[]
   window_expansion?: { id: string; expanded: boolean; multiplier: number }
   admin_info?: {
+    ws_round?: {
+      request_id: string
+      handshake_request_id: string
+      turn: number
+      attempt: number
+      link: 'signed_round' | 'signed_handshake'
+    }
+    responses_history?: {
+      received: number
+      forwarded: number
+      pass_through: boolean
+    }
+    internal_search_usage?: {
+      input_tokens: number
+      output_tokens: number
+      cached_tokens: number
+    }
     original_reasoning_effort?: string
     request_plugins?: RequestPluginAdminStep[]
     billing_request?: {
@@ -221,6 +238,7 @@ export interface LogOtherData {
   cache_tokens?: number
   cache_write_tokens?: number
   cache_usage_unavailable?: boolean
+  cache_usage_per_call?: boolean
   input_tokens_total?: number
   usage_semantic?: string
   cache_creation_tokens?: number

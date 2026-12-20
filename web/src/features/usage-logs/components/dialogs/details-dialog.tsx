@@ -74,6 +74,7 @@ import {
 } from '../../lib/utils'
 import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
 import { BillingRequestDetails } from '../billing-request-details'
+import { CacheReceipt } from '../cache-receipt'
 import {
   RequestPluginRecord,
   RequestPluginAdminSteps,
@@ -235,6 +236,8 @@ function BillingBreakdown(props: {
 
   if (other.usage_pending_review) {
     rows.push({ label: t('Billing Mode'), value: t('Pending review') })
+  } else if (other.cache_usage_per_call) {
+    rows.push({ label: t('Billing Mode'), value: t('Billed per call') })
   } else if (isTieredExpr) {
     rows.push({
       label: t('Billing Mode'),
@@ -383,7 +386,12 @@ function BillingBreakdown(props: {
     })
   }
 
-  if (isAdmin && other.admin_info) {
+  if (
+    isAdmin &&
+    other.admin_info &&
+    !other.cache_usage_per_call &&
+    !other.usage_pending_review
+  ) {
     rows.push({
       label: t('Billing Path'),
       value: getUsageBillingPathLabel(t, other.admin_info),
@@ -447,7 +455,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
 
   if (rate !== null) {
     rows.push({
-      label: t('Cache hit rate'),
+      label: t('Cache read ratio'),
       value: `${formatCacheHitRate(
         rate
       )} · ${cacheRead.toLocaleString()} / ${input.toLocaleString()}`,
@@ -705,6 +713,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
               mono
             />
           )}
+          <CacheReceipt isAdmin={props.isAdmin} other={other} />
           {props.log.upstream_request_id && (
             <DetailRow
               label={t('Upstream Request ID')}

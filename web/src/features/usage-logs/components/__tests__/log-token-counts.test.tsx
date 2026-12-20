@@ -89,3 +89,19 @@ it('excludes pending, estimated or impossible usage', () => {
     row.unmount()
   }
 })
+
+it('keeps per-call, pending, and unavailable cache observations distinct', () => {
+  for (const [data, expected] of [
+    [
+      { cache_usage_per_call: true, cache_usage_unavailable: true },
+      'Billed per call',
+    ],
+    [{ usage_pending_review: true }, 'Pending review'],
+    [{ cache_usage_unavailable: true }, 'Unknown'],
+  ] as const) {
+    const view = renderCounts(0, data)
+    expect(view.container).toHaveTextContent(expected)
+    expect(view.container).not.toHaveTextContent('0%')
+    view.unmount()
+  }
+})

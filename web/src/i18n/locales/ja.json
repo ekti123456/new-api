@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Cache read ratio": "キャッシュ読取率",
+    "Request hits": "リクエストヒット率",
+    "Billed per call": "呼び出し課金",
+    "Internal search usage": "検索の内部使用量",
+    "Turn {{turn}} · Attempt {{attempt}}": "ターン {{turn}} · 試行 {{attempt}}",
+    "Handshake only": "接続のみ",
+    "Handshake ID": "接続 ID",
+    "History in / out": "履歴項目（受信 / 送信）",
     "Image compression": "画像圧縮",
     "Skipped below {{limit}} MiB": "{{limit}} MiB 未満のためスキップ",
     "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "対象 {{total}} 枚 · キャッシュ利用 {{hits}} 枚 · 重複 {{duplicates}} 枚 · 並行処理の共有 {{shared}} 枚",

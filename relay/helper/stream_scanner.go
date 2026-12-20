@@ -100,6 +100,8 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 
 	// 无条件新建 StreamStatus
 	info.StreamStatus = relaycommon.NewStreamStatus()
+	info.StreamRead = nil
+	started := time.Now()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	clientCtx := c.Request.Context()
@@ -110,6 +112,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 	}
 
 	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
+	observed := relaycommon.StreamReadEvidence{ProtocolMajor: resp.ProtoMajor, IdleLimitMS: streamingTimeout.Milliseconds()}
 
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞
@@ -286,6 +289,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			}
 
 			ticker.Reset(streamingTimeout)
+			observed.LastLineAt = time.Now().UnixMilli()
 			data := scanner.Text()
 			logger.LogDebug(c, "stream scanner data: %s", data)
 
@@ -301,6 +305,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 				continue
 			}
 			if !strings.HasPrefix(data, "[DONE]") {
+				observed.LastDataAt = observed.LastLineAt
 				info.SetFirstResponseTime()
 				info.ReceivedResponseCount++
 
@@ -363,6 +368,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 	if readUsage != nil && clientCtx.Err() != nil {
 		info.StreamStatus.FinishHTTPDisconnect(clientCtx.Err())
 	}
+	finishStreamRead(c.Request.Context(), info, observed, started)
 	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() {
 		logger.LogInfo(c, fmt.Sprintf("stream ended: %s", info.StreamStatus.Summary()))
 	} else {

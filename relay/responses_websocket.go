@@ -347,7 +347,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if apiErr != nil {
 			return apiErr
 		}
-		if err := s.writeCreate(c, payload); err != nil {
+		if err := s.writeCreate(c, info, payload); err != nil {
 			state.closeAfter = true
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
@@ -433,7 +433,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
 			s.lockedPolicy = relaychannel.CaptureNewAPIPolicyConnection(c)
-			if err := s.writeCreate(c, payload); err != nil {
+			if err := s.writeCreate(c, info, payload); err != nil {
 				state.closeAfter = true
 				return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
@@ -865,8 +865,8 @@ func (s *responsesWSSession) setTarget(target *websocket.Conn) bool {
 	return true
 }
 
-func (s *responsesWSSession) writeCreate(c *gin.Context, payload []byte) error {
-	frame, err := s.lockedPolicy.ReviewFrame(c, payload)
+func (s *responsesWSSession) writeCreate(c *gin.Context, info *relaycommon.RelayInfo, payload []byte) error {
+	frame, err := s.lockedPolicy.ReviewFrameWithInfo(c, payload, info)
 	if err != nil {
 		return err
 	}

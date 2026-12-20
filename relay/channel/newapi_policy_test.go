@@ -1533,9 +1533,11 @@ func TestCodex2ImageScopeRequiresBoundDestinationAndCoherentSession(t *testing.T
 	const target = "https://api.example.test/base"
 	const credential = "fixture-key"
 	digest := sha256.Sum256([]byte(credential))
+	rotated := sha256.Sum256([]byte("rotated-key"))
 	configurePolicyTest(t, []newAPIPolicyBinding{{
-		PlatformID: "fixture", Target: target, CodexKeyFingerprint: hex.EncodeToString(digest[:]),
-		Secret: strings.Repeat("x", 32), Enabled: true,
+		PlatformID: "fixture", Target: target, CodexKeyFingerprint: hex.EncodeToString(digest[:]), Secret: strings.Repeat("x", 32), Enabled: true,
+	}, {
+		PlatformID: "rotated", Target: target, CodexKeyFingerprint: hex.EncodeToString(rotated[:]), Secret: strings.Repeat("y", 32), Enabled: true,
 	}})
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
@@ -1548,6 +1550,12 @@ func TestCodex2ImageScopeRequiresBoundDestinationAndCoherentSession(t *testing.T
 	original, ok := Codex2ImageScope(c, info)
 	require.True(t, ok)
 	require.NotZero(t, original)
+	meta.ApiKey = "rotated-key"
+	other, ok := Codex2ImageScope(c, info)
+	require.True(t, ok)
+	require.NotZero(t, other)
+	require.NotEqual(t, original, other)
+	meta.ApiKey = credential
 	for _, tc := range []struct {
 		name                 string
 		user, token, channel int

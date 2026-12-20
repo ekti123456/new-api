@@ -13,6 +13,7 @@ export function LogTokenCounts(props: { log: UsageLog; mobile?: boolean }) {
   const usage = logCacheUsage(prompt, parseLogOther(props.log.other))
   const { read, write, rate } = usage
   if (!prompt && !completion && !read && !write) {
+    if (props.mobile) return <CacheRateValue usage={usage} />
     return <span className='text-muted-foreground text-xs'>—</span>
   }
   return (
@@ -35,7 +36,7 @@ export function LogTokenCounts(props: { log: UsageLog; mobile?: boolean }) {
           )}
         </div>
       )}
-      {props.mobile && rate !== null && <CacheRateValue usage={usage} />}
+      {props.mobile && <CacheRateValue usage={usage} />}
     </div>
   )
 }
@@ -45,19 +46,22 @@ export function CacheRate(props: { log: UsageLog }) {
     props.log.prompt_tokens,
     parseLogOther(props.log.other)
   )
-  if (usage.rate === null) {
-    return <span className='text-muted-foreground'>—</span>
-  }
   return <CacheRateValue usage={usage} />
 }
 
 function CacheRateValue(props: { usage: ReturnType<typeof logCacheUsage> }) {
   const { t } = useTranslation()
-  const { read, input, rate } = props.usage
+  const { read, input, rate, status } = props.usage
+  if (rate === null) {
+    let label = t('Unknown')
+    if (status === 'pending') label = t('Pending review')
+    if (status === 'per-call') label = t('Billed per call')
+    return <span className='text-muted-foreground text-xs'>{label}</span>
+  }
   return (
     <span
       className='inline-block font-mono text-xs leading-4 font-semibold whitespace-nowrap text-teal-700 tabular-nums dark:text-teal-300'
-      title={`${t('Cache hit rate')} · ${read.toLocaleString()} / ${input.toLocaleString()}`}
+      title={`${t('Cache read ratio')} · ${read.toLocaleString()} / ${input.toLocaleString()}`}
     >
       {formatCacheHitRate(rate)}
     </span>

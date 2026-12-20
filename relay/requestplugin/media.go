@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/MoeForge/moego/webp"
 	"github.com/QuantumNous/new-api/common"
@@ -65,6 +66,7 @@ type inlineMedia struct {
 	mime     string
 	// data is the base64 payload.
 	data string
+	sha  [32]byte // request-local; only set by the trusted image compressor
 	// filename is the sibling filename member of a chat or Responses file.
 	filename string
 	// audio marks input_audio data, whose format names its mime type.
@@ -92,7 +94,7 @@ func (m inlineMedia) dimensions() (int, int) {
 // scanMedia finds the inline media of a JSON body and returns the body with
 // each media string replaced by "[media:N]", the view a stage hook reads.
 func scanMedia(body []byte) ([]byte, []inlineMedia) {
-	if !bytes.Contains(body, []byte("base64")) && !bytes.Contains(body, []byte("nlineData")) && !bytes.Contains(body, []byte("nline_data")) && !bytes.Contains(body, []byte("input_audio")) {
+	if !mayContainMedia(body) {
 		return body, nil
 	}
 	var view bytes.Buffer
@@ -116,14 +118,44 @@ func scanMedia(body []byte) ([]byte, []inlineMedia) {
 	}
 	view.Grow(capacity)
 	var media []inlineMedia
-	walkMedia(gjson.ParseBytes(body), "", "", &view, &media)
+	walkMedia(gjson.ParseBytes(body), "", "", mediaView{&view}, &media)
 	if len(media) == 0 {
 		return body, nil
 	}
 	return view.Bytes(), media
 }
 
-func walkMedia(value gjson.Result, pointer, key string, view *bytes.Buffer, media *[]inlineMedia) {
+func mayContainMedia(body []byte) bool {
+	return bytes.Contains(body, []byte("base64")) || bytes.Contains(body, []byte("nlineData")) || bytes.Contains(body, []byte("nline_data")) || bytes.Contains(body, []byte("input_audio"))
+}
+
+// Below the threshold only look for images. Avoid copying the JSON body or
+// building a JS view of a potentially multi-megabyte conversation.
+// The borrowed strings are consumed synchronously, before body can change.
+func historyMedia(body []byte) []inlineMedia {
+	if !mayContainMedia(body) {
+		return nil
+	}
+	raw := unsafe.String(unsafe.SliceData(body), len(body))
+	var media []inlineMedia
+	walkMedia(gjson.Parse(raw), "", "", mediaView{}, &media)
+	return media
+}
+
+type mediaView struct{ buf *bytes.Buffer }
+
+func (v mediaView) put(b byte) {
+	if v.buf != nil {
+		v.buf.WriteByte(b)
+	}
+}
+func (v mediaView) write(s string) {
+	if v.buf != nil {
+		v.buf.WriteString(s)
+	}
+}
+
+func walkMedia(value gjson.Result, pointer, key string, view mediaView, media *[]inlineMedia) {
 	switch {
 	case value.IsObject():
 		mimeMember := ""
@@ -138,17 +170,17 @@ func walkMedia(value gjson.Result, pointer, key string, view *bytes.Buffer, medi
 		} else if key == "input_audio" && value.Get("format").Type == gjson.String {
 			mimeMember = "format"
 		}
-		view.WriteByte('{')
+		view.put('{')
 		first := true
 		own := len(*media)
 		filename := ""
 		value.ForEach(func(name, member gjson.Result) bool {
 			if !first {
-				view.WriteByte(',')
+				view.put(',')
 			}
 			first = false
-			view.WriteString(name.Raw)
-			view.WriteByte(':')
+			view.write(name.Raw)
+			view.put(':')
 			memberPointer := pointer + "/" + escapePointer(name.String())
 			if mimeMember != "" && name.String() == "data" && member.Type == gjson.String {
 				item := inlineMedia{path: memberPointer, mimePath: pointer + "/" + mimeMember, mime: value.Get(mimeMember).Str, data: member.Str}
@@ -164,7 +196,7 @@ func walkMedia(value gjson.Result, pointer, key string, view *bytes.Buffer, medi
 			walkMedia(member, memberPointer, name.String(), view, media)
 			return true
 		})
-		view.WriteByte('}')
+		view.put('}')
 		// A file's name is a sibling of its data URL.
 		for index := own; filename != "" && index < len(*media); index++ {
 			if item := &(*media)[index]; strings.LastIndexByte(item.path, '/') == len(pointer) && strings.HasPrefix(item.path, pointer) {
@@ -172,31 +204,33 @@ func walkMedia(value gjson.Result, pointer, key string, view *bytes.Buffer, medi
 			}
 		}
 	case value.IsArray():
-		view.WriteByte('[')
+		view.put('[')
 		index := 0
 		value.ForEach(func(_, item gjson.Result) bool {
 			if index > 0 {
-				view.WriteByte(',')
+				view.put(',')
 			}
 			walkMedia(item, fmt.Sprintf("%s/%d", pointer, index), "", view, media)
 			index++
 			return true
 		})
-		view.WriteByte(']')
+		view.put(']')
 	case value.Type == gjson.String:
 		if header, data, found := strings.Cut(value.Str, ","); found && strings.HasPrefix(header, "data:") && strings.HasSuffix(header, ";base64") {
 			mime, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
 			writePlaceholder(view, media, inlineMedia{path: pointer, mime: mime, data: data})
 			return
 		}
-		view.WriteString(value.Raw)
+		view.write(value.Raw)
 	default:
-		view.WriteString(value.Raw)
+		view.write(value.Raw)
 	}
 }
 
-func writePlaceholder(view *bytes.Buffer, media *[]inlineMedia, item inlineMedia) {
-	fmt.Fprintf(view, `"[media:%d]"`, len(*media))
+func writePlaceholder(view mediaView, media *[]inlineMedia, item inlineMedia) {
+	if view.buf != nil {
+		fmt.Fprintf(view.buf, `"[media:%d]"`, len(*media))
+	}
 	*media = append(*media, item)
 }
 

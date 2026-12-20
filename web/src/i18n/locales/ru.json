@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Cache read ratio": "Доля чтения из кэша",
+    "Request hits": "Попадания",
+    "Billed per call": "За вызов",
+    "Internal search usage": "Расход внутри поиска",
+    "Turn {{turn}} · Attempt {{attempt}}": "Ход {{turn}} · Попытка {{attempt}}",
+    "Handshake only": "Только соединение",
+    "Handshake ID": "ID соединения",
+    "History in / out": "История (вход / выход)",
     "Image compression": "Сжатие изображений",
     "Skipped below {{limit}} MiB": "Пропущено при размере менее {{limit}} МиБ",
     "{{total}} selected · {{hits}} cached · {{duplicates}} repeated · {{shared}} shared": "Выбрано {{total}} · из кеша {{hits}} · дубликатов {{duplicates}} · совместных задач {{shared}}",

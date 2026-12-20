@@ -42,12 +42,14 @@ type RequestPluginStep struct {
 
 // ImageCompressionStats is admin-only. Never log image or session digests.
 type ImageCompressionStats struct {
-	BodyBytes     int  `json:"body_bytes"`
-	MinRequestMiB int  `json:"min_request_mib"`
-	Skipped       bool `json:"skipped,omitempty"`
-	CacheHits     int  `json:"cache_hits,omitempty"`
-	Duplicates    int  `json:"duplicates,omitempty"`
-	Coalesced     int  `json:"coalesced,omitempty"`
+	BodyBytes         int  `json:"body_bytes"`
+	MinRequestMiB     int  `json:"min_request_mib"`
+	Skipped           bool `json:"skipped,omitempty"`
+	CacheHits         int  `json:"cache_hits,omitempty"`
+	Duplicates        int  `json:"duplicates,omitempty"`
+	Coalesced         int  `json:"coalesced,omitempty"`
+	PreservedOriginal int  `json:"preserved_original,omitempty"`
+	PreservedEncoding int  `json:"preserved_encoding,omitempty"`
 }
 
 // RequestPluginRecord is the public log entry of a request plugin instance

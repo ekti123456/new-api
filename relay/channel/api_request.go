@@ -494,7 +494,12 @@ func dialChannelWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, han
 		}
 	}
 	targetConn, policyResponse, err := dial(c.Request.Context(), websocketURL, targetHeader)
-	c.Set("codex_review_frames", err == nil && requestContext.Secret != "" && policyResponse != nil && policyResponse.Header.Get("X-NewAPI-Review-Frames") == "v1")
+	version := ""
+	if err == nil && requestContext.Secret != "" && policyResponse != nil {
+		version = policyResponse.Header.Get("X-NewAPI-Review-Frames")
+	}
+	c.Set("codex_review_frames", version == "v1" || version == "v2")
+	c.Set("codex_signed_rounds", version == "v2")
 	if policyResponse != nil && policyRequest.URL != nil {
 		model.UpdateUserSessionWindowFromHeader(info.UserId, policyRequest.URL.Scheme+"://"+policyRequest.URL.Host, policyResponse.Header)
 	}
@@ -605,6 +610,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	modelObservation := common2.BeginUpstreamResponseModel(c)
 	info.CodexBilling = nil
 	info.CodexUpstreamFirstResponse = nil
+	info.SearchObservation = nil
+	info.StreamRead = nil
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
@@ -651,6 +658,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		return nil, errors.New("resp is nil")
 	}
 	captureCodexFirstResponse(resp, info, time.Now())
+	captureSearchObservation(resp, info)
 	observeResponseModelBody(resp, modelObservation, newCodexBillingObserver(resp, info))
 	if common2.DebugEnabled {
 		policy := service.NormalizeHTTPTransportPolicy(info.ChannelSetting)

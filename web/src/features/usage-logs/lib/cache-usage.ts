@@ -22,6 +22,7 @@ export function logCacheUsage(prompt: number, other?: LogOtherData | null) {
   const billingPath = other?.admin_info?.usage_billing_path
   const unavailable =
     other?.usage_pending_review ||
+    other?.cache_usage_per_call ||
     other?.cache_usage_unavailable ||
     (!billingPath && other?.admin_info?.local_count_tokens) ||
     billingPath === 'local' ||
@@ -29,5 +30,12 @@ export function logCacheUsage(prompt: number, other?: LogOtherData | null) {
     (typeof billingPath === 'string' && billingPath.endsWith('-estimated')) ||
     prompt < 0
   const rate = unavailable ? null : cacheHitRate(read, input)
-  return { read, write, input, rate }
+  let status: 'pending' | 'per-call' | 'unknown' | 'measured' = 'measured'
+  if (other?.usage_pending_review) status = 'pending'
+  else if (other?.cache_usage_per_call) status = 'per-call'
+  else if (rate === null) status = 'unknown'
+  if (status !== 'measured') {
+    return { read: 0, write: 0, input, rate: null, status }
+  }
+  return { read, write, input, rate, status }
 }
