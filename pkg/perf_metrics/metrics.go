@@ -62,8 +62,7 @@ func RecordRelayUsage(info *relaycommon.RelayInfo, sample Sample) {
 }
 
 func Record(sample Sample) {
-	setting := perf_metrics_setting.GetSetting()
-	if !setting.Enabled || sample.Model == "" {
+	if sample.Model == "" || !perf_metrics_setting.IsEnabled() {
 		return
 	}
 	if sample.Group == "" {

@@ -89,8 +89,19 @@ func (cm *ConfigManager) SaveToDB(updateFunc func(key, value string) error) erro
 	return nil
 }
 
+// Sections read by asynchronous workers can protect the backing value even
+// when updated directly through UpdateConfigFromMap outside the registry.
+type guardedSection interface {
+	ConfigLock() sync.Locker
+}
+
 // 辅助函数：将配置对象转换为map
 func configToMap(config interface{}) (map[string]string, error) {
+	if section, ok := config.(guardedSection); ok {
+		lock := section.ConfigLock()
+		lock.Lock()
+		defer lock.Unlock()
+	}
 	result := make(map[string]string)
 
 	val := reflect.ValueOf(config)
@@ -163,6 +174,11 @@ func configToMap(config interface{}) (map[string]string, error) {
 
 // 辅助函数：从map更新配置对象
 func updateConfigFromMap(config interface{}, configMap map[string]string) error {
+	if section, ok := config.(guardedSection); ok {
+		lock := section.ConfigLock()
+		lock.Lock()
+		defer lock.Unlock()
+	}
 	val := reflect.ValueOf(config)
 	if val.Kind() != reflect.Ptr {
 		return nil

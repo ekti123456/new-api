@@ -207,6 +207,13 @@ func TestStageGuardsAndFailures(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			if tc.class == jsplugin.TransformErrorMemory {
+				// Exercise the heap guard before the independent hook deadline,
+				// including when the race detector instruments allocations.
+				previous := constant.PluginMemoryLimitMB
+				t.Cleanup(func() { constant.PluginMemoryLimitMB = previous })
+				constant.PluginMemoryLimitMB = 8
+			}
 			setupPlugins(t, `[{"id":"rp","name":"Rp","plugin":"rp-stages","enabled":true,"global":true,"config":`+tc.config+`}]`)
 			body := []byte(`{"model":"gpt","messages":[]}`)
 			outcome := NewPlan().Run(context.Background(), Call{Stage: tc.stage, Body: body})

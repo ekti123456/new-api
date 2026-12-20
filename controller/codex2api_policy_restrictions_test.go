@@ -122,6 +122,12 @@ func TestPolicyRestrictionAdminEndpointsRequireRootAndReleasePersistently(t *tes
 	blocked, err = model.IsCodexPolicyDeviceBlocked(block.InstallationID, time.Now())
 	require.NoError(t, err)
 	assert.True(t, blocked)
+	// All three POST attempts enqueue an audit row. Do not restore the
+	// process-wide database handles while a background write is outstanding.
+	require.Eventually(t, func() bool {
+		var count int64
+		return db.Model(&model.Log{}).Where("user_id = ? AND type = ?", root.Id, model.LogTypeManage).Count(&count).Error == nil && count == 3
+	}, 2*time.Second, 5*time.Millisecond)
 }
 
 func TestCYBReviewRootCanToggleBeforeFirstIncident(t *testing.T) {
