@@ -25,6 +25,34 @@ type responsesDeliveryBody struct {
 	once   sync.Once
 }
 
+func TestAgentTaskUnavailableMarksStreamErrorWithoutEstimatingTokens(t *testing.T) {
+	originalTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = originalTimeout })
+	service.InitTokenEncoders()
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-6.3-astra"}}
+	info.SetEstimatePromptTokens(12000)
+	const terminal = `{"type":"response.incomplete","response":{"id":"resp_agent","status":"incomplete","incomplete_details":{"reason":"agent_task_unavailable"},"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`
+	body := "data: " + `{"type":"response.created","response":{"id":"resp_agent"}}` + "\n\ndata: " + `{"type":"response.output_text.delta","delta":"Task unavailable"}` + "\n\ndata: " + terminal + "\n\n"
+	usage, apiErr := OaiResponsesStreamHandler(ctx, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Zero(t, usage.TotalTokens)
+	assert.False(t, info.UsagePendingReview)
+	assert.Contains(t, w.Body.String(), "agent_task_unavailable")
+	other := service.GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 1, 0, 1)
+	status := other["stream_status"].(map[string]any)
+	delivery := status["delivery"].(relaycommon.StreamDeliveryStatus)
+	assert.Equal(t, "error", status["status"])
+	assert.Equal(t, "agent_task_unavailable", delivery.IncompleteReason)
+	assert.Equal(t, "flushed", delivery.TerminalWrite)
+	assert.Equal(t, "upstream", delivery.UsageSource)
+}
+
 func TestResponsesTerminalUsageSourceAndExplicitZero(test *testing.T) {
 	service.InitTokenEncoders()
 	gin.SetMode(gin.TestMode)

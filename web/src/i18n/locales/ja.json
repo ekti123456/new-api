@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Subagent task not executed": "サブエージェントのタスクは未実行です",
     "Downstream disconnected": "下流の接続が切断されました",
     "Upstream failed": "上流でエラーが発生しました",
     "Downstream write failed": "下流への書き込み失敗",

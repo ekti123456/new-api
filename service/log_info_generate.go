@@ -165,6 +165,12 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other map[string]inter
 	switch delivery.TerminalEvent {
 	case "error", "response.error", "response.failed":
 		status = "error"
+	case "response.incomplete":
+		// A delivered zero-usage receipt can still mean that no task ran.
+		// Keep normal length-limited replies and billing state unchanged.
+		if delivery.IncompleteReason == agentTaskUnavailable {
+			status = "error"
+		}
 	}
 	streamInfo := map[string]interface{}{
 		"status":     status,

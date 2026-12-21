@@ -64,6 +64,32 @@ it('keyboard users can check that a disconnected request awaits usage review', a
   expect(dialog).not.toHaveTextContent('Final usage arrived after disconnect')
 })
 
+it('identifies an unexecuted subagent task even when its zero usage was delivered', async () => {
+  render(
+    <StreamTpsCell
+      isStream
+      streamStatus={{
+        status: 'error',
+        end_reason: 'done',
+        delivery: {
+          terminal_event: 'response.incomplete',
+          response_status: 'incomplete',
+          incomplete_reason: 'agent_task_unavailable',
+          terminal_write: 'flushed',
+          usage_source: 'upstream',
+        },
+      }}
+    />
+  )
+  const button = screen.getByRole('button', {
+    name: 'Subagent task not executed',
+  })
+  await userEvent.setup().click(button)
+  expect(await screen.findByRole('dialog')).toHaveTextContent(
+    'Subagent task not executed'
+  )
+})
+
 it.each([
   ['done', 'response.failed', 'Upstream failed'],
   ['done', 'error', 'Upstream failed'],

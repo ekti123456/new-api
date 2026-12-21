@@ -190,6 +190,22 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 	return a.usage
 }
 
+const agentTaskUnavailable = "agent_task_unavailable"
+
+// ResponsesIncompleteReason is shared by SSE and WebSocket receipts. Only
+// protocol codes may enter logs, never an arbitrary provider explanation.
+func ResponsesIncompleteReason(details *dto.IncompleteDetails) string {
+	if details == nil {
+		return ""
+	}
+	switch details.Reason {
+	case "max_output_tokens", "content_filter", agentTaskUnavailable:
+		return details.Reason
+	default:
+		return "other"
+	}
+}
+
 // ObserveResponsesOutcome records the protocol outcome of one Responses event
 // on the stream status for health classification. Only codes and types are
 // kept; messages never leave the event.
@@ -200,9 +216,7 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 	status, reason := "", ""
 	if event.Response != nil {
 		_ = common.Unmarshal(event.Response.Status, &status)
-		if event.Response.IncompleteDetails != nil {
-			reason = event.Response.IncompleteDetails.Reason
-		}
+		reason = ResponsesIncompleteReason(event.Response.IncompleteDetails)
 	}
 	switch event.Type {
 	case "error", "response.failed", "response.error":

@@ -31,6 +31,11 @@ export function getStreamIssue(
   else if (disconnected) {
     label = t('Downstream disconnected')
     warning = !missing
+  } else if (
+    event === 'response.incomplete' &&
+    delivery?.incomplete_reason === 'agent_task_unavailable'
+  ) {
+    label = t('Subagent task not executed')
   } else if (canceled) {
     label = t('Response canceled')
     warning = true

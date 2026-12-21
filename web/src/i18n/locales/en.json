@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Subagent task not executed": "Subagent task not executed",
     "Downstream disconnected": "Downstream disconnected",
     "Upstream failed": "Upstream failed",
     "Downstream write failed": "Downstream write failed",

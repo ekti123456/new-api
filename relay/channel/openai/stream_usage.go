@@ -74,14 +74,7 @@ func (u *streamFinalUsage) recordResponsesTerminal(event *dto.ResponsesStreamRes
 		default:
 			status = "unknown"
 		}
-		if details := response.IncompleteDetails; details != nil {
-			switch details.Reason {
-			case "max_output_tokens", "content_filter":
-				reason = details.Reason
-			default:
-				reason = "other"
-			}
-		}
+		reason = service.ResponsesIncompleteReason(response.IncompleteDetails)
 	}
 	u.info.StreamStatus.ObserveTerminal(event.Type, status, reason)
 }

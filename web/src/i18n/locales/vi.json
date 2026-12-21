@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Subagent task not executed": "Tác vụ của tác nhân phụ chưa được thực hiện",
     "Downstream disconnected": "Kết nối phía máy khách đã ngắt",
     "Upstream failed": "Lỗi từ dịch vụ nguồn",
     "Downstream write failed": "Không thể gửi dữ liệu cho máy khách",

@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Subagent task not executed": "子智能体任务未执行",
     "Downstream disconnected": "下游已断开",
     "Upstream failed": "上游返回失败",
     "Downstream write failed": "下游写入失败",

@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Subagent task not executed": "Tâche du sous-agent non exécutée",
     "Downstream disconnected": "Connexion aval interrompue",
     "Upstream failed": "Échec en amont",
     "Downstream write failed": "Échec de l’écriture en aval",

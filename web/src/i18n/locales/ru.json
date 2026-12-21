@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Subagent task not executed": "Задача субагента не выполнена",
     "Downstream disconnected": "Соединение с клиентом прервано",
     "Upstream failed": "Ошибка вышестоящего сервиса",
     "Downstream write failed": "Ошибка отправки клиенту",
