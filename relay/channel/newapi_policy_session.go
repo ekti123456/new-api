@@ -206,6 +206,7 @@ type newAPIPolicyCodexClientMetadata struct {
 }
 
 type newAPIPolicyRootSessionEvidence struct {
+	harnessSession string
 	headerSessions newAPIPolicySessionEvidence
 	parents        newAPIPolicySessionEvidence
 	forkedFrom     newAPIPolicySessionEvidence
@@ -225,6 +226,7 @@ type newAPIPolicyRootSessionEvidence struct {
 }
 
 type newAPIPolicyRootSessionResolution struct {
+	harnessSession      string
 	confirmedChatThread bool
 	reason              string
 	independentRoot     bool
@@ -301,6 +303,7 @@ func ResolveCodexRootSessionForDistribution(c *gin.Context) CodexRootSessionReso
 	var request struct {
 		dto.OpenAIResponsesRequest
 		CompactionTrigger json.RawMessage `json:"compaction_trigger"`
+		ResponseID        json.RawMessage `json:"response_id"`
 	}
 	info := &relaycommon.RelayInfo{}
 	if c != nil {
@@ -328,7 +331,11 @@ func ResolveCodexRootSessionForDistribution(c *gin.Context) CodexRootSessionReso
 			if len(raw) > maxNewAPIPolicyEmbeddedMetadataBytes {
 				c.Set(chatClientMetadataKey, chatMetadata{invalid: true})
 			} else {
-				c.Set(chatClientMetadataKey, chatMetadata{raw: raw})
+				c.Set(chatClientMetadataKey, chatMetadata{
+					raw: raw,
+					standalone: err == nil && request.PreviousResponseID == "" && len(request.Conversation) == 0 &&
+						len(request.ContextManagement) == 0 && len(request.ResponseID) == 0 && len(request.CompactionTrigger) == 0,
+				})
 			}
 		}
 	}
@@ -602,6 +609,7 @@ func analyzeNewAPIPolicyRootSession(c *gin.Context, info *relaycommon.RelayInfo,
 		}
 	}
 	result := newAPIPolicyRootSessionResolution{
+		harnessSession:      evidence.harnessSession,
 		confirmedChatThread: confirmed,
 		rootID:              rootID,
 		threadID:            evidence.threads.resolved(),
@@ -760,6 +768,14 @@ func collectNewAPIPolicyRootSessionEvidence(c *gin.Context, info *relaycommon.Re
 	if len(raw) > 0 {
 		evidence.addClientMetadata(raw, true, 0)
 	}
+	if strings.HasPrefix(evidence.headerSessions.value, "session-") && evidence.headerSessions.value == evidence.clientRequests.value {
+		if session := harnessAffinitySession(c, info); session != "" {
+			// pi-ai repeats the affinity ID in the request ID header. No native
+			// graph exists here. Keep the exact opaque session, including its prefix.
+			evidence.harnessSession = session
+			evidence.clientRequests = newAPIPolicySessionEvidence{}
+		}
+	}
 	return evidence
 }
 
@@ -769,8 +785,9 @@ func isChatCompletionIngress(c *gin.Context) bool {
 }
 
 type chatMetadata struct {
-	raw     json.RawMessage
-	invalid bool
+	raw        json.RawMessage
+	invalid    bool
+	standalone bool
 }
 
 func chatClientMetadata(c *gin.Context) chatMetadata {

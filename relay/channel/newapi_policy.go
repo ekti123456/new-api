@@ -213,9 +213,12 @@ type newAPIPolicyMeta struct {
 	// ChatThreadID preserves the exact leaf when a Chat conversion drops
 	// client_metadata. It is accepted only within the signed policy.
 	ChatThreadID string `json:"chat_thread_id,omitempty"`
-	ThreadSource string `json:"thread_source,omitempty"`
-	RequestKind  string `json:"request_kind,omitempty"`
-	SubagentKind string `json:"subagent_kind,omitempty"`
+	// A signed description of an unlinked memory worker, never a parent
+	// binding or a window exemption. Older gateways still see a conflict.
+	MemoryThreadProof string `json:"memory_thread_proof,omitempty"`
+	ThreadSource      string `json:"thread_source,omitempty"`
+	RequestKind       string `json:"request_kind,omitempty"`
+	SubagentKind      string `json:"subagent_kind,omitempty"`
 	// SessionAccounting is a signed, gateway-derived instruction for
 	// operational session/window accounting. Clients cannot activate it with a
 	// bare header because Codex2API accepts it only inside verified policy meta.
@@ -374,6 +377,11 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	}
 	native := analyzeNewAPIPolicyRootSession(c, info, sessionID)
 	rootSession := applyCodexPassiveRootSessionOverride(c, native)
+	if native.harnessSession != "" && method == http.MethodPost && path == "/v1/responses" && native == rootSession {
+		if err := forwardHarnessAffinity(req.Header, native.harnessSession); err != nil {
+			return err
+		}
+	}
 	if confirmed && (!native.confirmedChatThread || native != rootSession || meta.RootAssociation != "") {
 		return fmt.Errorf("chat thread identity changed before dispatch")
 	}
@@ -423,6 +431,10 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	if feature, ok := ClassifyCodexSessionAccountingBypass(rootResolution); ok {
 		meta.SessionAccounting = "bypass"
 		meta.PassiveFeature = feature
+	}
+	if meta.ThreadSource == "memory_consolidation" && meta.RequestKind == "turn" && native == rootSession &&
+		method == http.MethodPost && path == "/v1/chat/completions" && isChatCompletionIngress(c) {
+		prepareChatMemoryIdentity(c, req.Header, info, native, &meta)
 	}
 	delivery, err := prepareSWDelivery(c, req, info, binding, native, meta, bodyDigest)
 	if err != nil {
