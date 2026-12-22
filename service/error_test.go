@@ -245,3 +245,13 @@ func withDebugEnabled(t *testing.T, enabled bool) {
 		common.DebugEnabled = oldDebug
 	})
 }
+
+func TestCompletedInvalidCompactionDoesNotRotateChannel(t *testing.T) {
+	c, _ := gin.CreateTestContext(nil)
+	c.Request, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", nil)
+	response := &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(`{"error":{"type":"upstream_error","code":"invalid_compaction_result","message":"invalid checkpoint"}}`))}
+	failure := RelayErrorHandler(t.Context(), response, false)
+	require.Equal(t, http.StatusBadGateway, failure.StatusCode)
+	require.Equal(t, types.ErrorCode("invalid_compaction_result"), failure.GetErrorCode())
+	require.False(t, ShouldRetryRelayError(c, failure, 3))
+}

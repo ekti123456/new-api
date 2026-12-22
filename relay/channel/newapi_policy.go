@@ -390,6 +390,9 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 		meta.PolicyParentSessionID = rootSession.policyParentID
 		meta.SessionFingerprint = newAPIPolicySessionFingerprint(binding.Secret, binding.PlatformID, userID, rootSession.rootID)
 	}
+	if native == rootSession && method == http.MethodPost && (path == "/v1/responses" || path == "/v1/chat/completions") {
+		forwardCodexConversationAlias(c.Request.Header, req.Header, native)
+	}
 	meta.RootSessionState = rootSession.state
 	meta.RootSessionRelation = rootSession.relation
 	meta.ThreadSource = rootSession.threadSource
@@ -477,6 +480,43 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	*req = *req.WithContext(context.WithValue(req.Context(), newAPIPolicyRequestContextKey{}, requestContext))
 	c.Set(newAPIPolicyRequestContextGinKey, requestContext)
 	return nil
+}
+
+// A legacy conversation header can establish the signed root while the
+// ordinary forwarding list omits it. Canonicalize only on the bound Codex2
+// hop and never let an alias overwrite a native graph or a channel override.
+func forwardCodexConversationAlias(in, out http.Header, root newAPIPolicyRootSessionResolution) {
+	if root.state != newAPIPolicyRootSessionResolved || root.relation != newAPIPolicyRootSessionRelationRoot ||
+		root.turnLineageConflict || root.independentRoot || root.subagentKind != "" ||
+		root.threadID != "" && root.threadID != root.rootID || len(in.Values("Session-Id")) != 0 || len(out.Values("Session-Id")) != 0 {
+		return
+	}
+	var value string
+	for _, key := range []string{"Session_id", "Conversation-Id", "Conversation_id", "X-NewAPI-Conversation-ID"} {
+		values := in.Values(key)
+		if len(values) == 0 {
+			continue
+		}
+		if len(values) != 1 || value != "" || strings.TrimSpace(values[0]) != root.rootID {
+			return
+		}
+		value = root.rootID
+	}
+	if value == "" || !validNewAPIPolicyRootSessionUUID(value) {
+		return
+	}
+	for _, h := range []http.Header{in, out} {
+		for _, key := range []string{"Thread-Id", "X-Session-ID", "OpenAI-Session-ID", "Session_id", "Conversation-Id", "Conversation_id", "X-NewAPI-Conversation-ID"} {
+			if v := h.Values(key); len(v) > 1 || len(v) == 1 && strings.TrimSpace(v[0]) != value {
+				return
+			}
+		}
+	}
+	// A complete turn envelope is already forwarded intact.
+	if len(in.Values("X-Codex-Turn-Metadata")) == 1 && root.threadID == root.rootID && in.Get("Thread-Id") == "" {
+		return
+	}
+	out.Set("Session-Id", value)
 }
 
 // newAPIPolicyStableSessionID intentionally accepts only explicit, stable

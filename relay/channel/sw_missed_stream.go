@@ -164,7 +164,7 @@ func FinishSWDelivery(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 	if d.noRetryKey {
 		if info.StreamStatus != nil && info.StreamStatus.DeliverySnapshot().TerminalWrite == "skipped" && c.Writer.Size() <= 0 {
-			logger.LogInfo(c, "SW zero-byte disconnect without a stable retry key")
+			logger.LogInfo(c, "Codex2 zero-byte disconnect without a stable retry key")
 		}
 		return
 	}
@@ -174,7 +174,7 @@ func FinishSWDelivery(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var saved *swPendingDelivery
 	defer func() {
 		if swDeliveries.finish(d.key, d.missed.ready, saved) {
-			logger.LogInfo(c, "SW response retained after zero-byte disconnect")
+			logger.LogInfo(c, "Codex2 response retained after zero-byte disconnect")
 		}
 	}()
 	if !settled || (info.Billing != nil && info.Billing.NeedsRefund()) || info.StreamStatus == nil || d.missed.rejected || !d.missed.complete ||

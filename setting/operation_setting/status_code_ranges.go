@@ -34,6 +34,9 @@ var alwaysSkipRetryStatusCodes = map[int]struct{}{
 }
 
 var alwaysSkipRetryCodes = map[types.ErrorCode]struct{}{
+	// The upstream already completed this compaction. A second channel
+	// would run and charge another generation for the same operation.
+	types.ErrorCode("invalid_compaction_result"):         {},
 	types.ErrorCode("native_compaction_required"):        {},
 	types.ErrorCode("session_model_unavailable"):         {},
 	types.ErrorCodeBadResponseBody:                       {},

@@ -213,7 +213,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		if info.Billing != nil {
 			info.Billing.Refund(c)
 		}
-		logger.LogInfo(c, "SW response redelivered without a new generation")
+		logger.LogInfo(c, "Codex2 response redelivered without a new generation")
 		return nil
 	}
 	usageDto := usage.(*dto.Usage)
