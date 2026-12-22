@@ -62,20 +62,21 @@ func TestCodexImagePolicyHTTPAndWebSocket(t *testing.T) {
 	body := []byte(`{"model":"gpt-6.1-sol","input":[{"role":"user","content":[{"type":"input_image","image_url":"` + original + `"}]}],"stream":true,"temperature":0,"generate":false}`)
 	for _, scenario := range []struct {
 		name, setting string
-		skip          bool
+		skip, pass    bool
 	}{
-		{"existing instance", "", true},
-		{"admin opted out", `,"minRequestMiB":0`, false},
+		{"existing instance", "", true, false},
+		{"admin opted out", `,"minRequestMiB":0`, false, false},
+		{"raw passthrough ignores even forced image compression", `,"minRequestMiB":0`, false, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			saved := `[{"id":"images","name":"image","plugin":"image-compress","enabled":true,"config":{"mode":"lossy","minBytes":512000,"maxSide":2048,"format":"auto","quality":85` + scenario.setting + `}}]`
 			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: saved}))
 			var httpImage string
 			for _, ws := range []bool{false, true} {
-				c, info := responsesFidelityContext(t, body, upstream.URL, false)
+				c, info := responsesFidelityContext(t, body, upstream.URL, scenario.pass)
 				c.Set("responses_websocket", ws)
 				c.Request.Header.Set("Session-Id", "01926917-ae08-7311-9aaa-1234aa1b4c0a")
-				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{RequestPlugins: []string{"images"}})
+				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{RequestPlugins: []string{"images"}, PassThroughBodyEnabled: scenario.pass})
 				var request dto.OpenAIResponsesRequest
 				require.NoError(t, common.Unmarshal(body, &request))
 				info.Request = &request
@@ -102,14 +103,23 @@ func TestCodexImagePolicyHTTPAndWebSocket(t *testing.T) {
 				}
 				require.Len(t, info.RequestPluginSteps, 1)
 				stats := info.RequestPluginSteps[0].ImageCompression
-				require.NotNil(t, stats)
-				assert.Equal(t, scenario.skip, stats.Skipped)
 				got := gjson.GetBytes(payload, "input.0.content.0.image_url").Str
 				require.NotEmpty(t, got)
-				if scenario.skip {
+				if scenario.pass {
+					assert.Nil(t, stats)
+					assert.Equal(t, "unchecked", info.RequestPluginSteps[0].Action)
+					require.True(t, got == original)
+					if !ws {
+						require.Equal(t, sha256.Sum256(body), sha256.Sum256(payload))
+					}
+				} else if scenario.skip {
+					require.NotNil(t, stats)
+					assert.True(t, stats.Skipped)
 					require.True(t, got == original)
 					assert.Empty(t, info.RequestPluginRecord)
 				} else {
+					require.NotNil(t, stats)
+					assert.False(t, stats.Skipped)
 					require.True(t, len(got) < len(original))
 					require.Len(t, info.RequestPluginRecord, 1)
 					require.Len(t, info.RequestPluginRecord[0].Media, 1)

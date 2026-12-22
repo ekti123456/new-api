@@ -66,12 +66,14 @@ func TestCacheReceiptPresenceAndIndependentCompaction(t *testing.T) {
 	t.Setenv("LOG_SQL_DSN", "")
 	require.NoError(t, model.InitLogDB())
 	for _, tc := range []struct {
-		name, tail       string
-		compact, unknown bool
+		name, tail                        string
+		compact, unknown, ordinaryCompact bool
 	}{
-		{"explicit miss", `,"input_tokens_details":{"cached_tokens":0}`, false, false},
-		{"omitted read", "", false, true},
-		{"independent compaction", `,"input_tokens_details":{"cached_tokens":12}`, true, false},
+		{"explicit miss", `,"input_tokens_details":{"cached_tokens":0}`, false, false, false},
+		{"omitted read", "", false, true, false},
+		{"independent compaction", `,"input_tokens_details":{"cached_tokens":12}`, true, false, false},
+		{"compaction on ordinary Responses", `,"input_tokens_details":{"cached_tokens":12}`, false, false, true},
+		{"regular follow-up with a checkpoint", `,"input_tokens_details":{"cached_tokens":12}`, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -91,6 +93,7 @@ func TestCacheReceiptPresenceAndIndependentCompaction(t *testing.T) {
 			if tc.compact {
 				info.RelayMode = relayconstant.RelayModeResponsesCompact
 			}
+			info.CodexCacheCompaction = tc.ordinaryCompact
 			raw := `{"type":"response.completed","response":{"id":"a","status":"completed","usage":{"input_tokens":20,"output_tokens":3` + tc.tail + `}}}`
 			var event dto.ResponsesStreamResponse
 			require.NoError(t, common.UnmarshalJsonStr(raw, &event))
@@ -105,9 +108,11 @@ func TestCacheReceiptPresenceAndIndependentCompaction(t *testing.T) {
 			var other map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(l.Other, &other))
 			require.Equal(t, tc.unknown, other["cache_usage_unavailable"] == true)
-			require.Equal(t, tc.compact, other["cache_usage_compact"] == true)
-			if tc.compact {
+			require.Equal(t, tc.compact || tc.ordinaryCompact, other["cache_usage_compact"] == true)
+			if tc.compact || tc.ordinaryCompact {
 				require.EqualValues(t, 12, other["cache_tokens"])
+				require.Equal(t, 20, l.PromptTokens)
+				require.Equal(t, 3, l.CompletionTokens)
 			}
 		})
 	}

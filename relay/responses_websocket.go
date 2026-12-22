@@ -753,6 +753,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 }
 
 func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, req dto.OpenAIResponsesRequest, generate json.RawMessage, streamID string) ([]byte, *types.NewAPIError) {
+	info.CodexCacheCompaction = false
 	_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
 	if apiErr != nil {
 		return nil, apiErr
@@ -765,6 +766,11 @@ func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, 
 	event, err := buildResponsesWSCreateEvent(jsonData, generate, streamID)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	// A connection can carry both regular and compaction turns. Its initial
+	// handshake headers never classify a later response.create.
+	if relaychannel.IsCodex2APIPolicyDestination(info.ChannelBaseUrl, info.ApiKey) {
+		info.CodexCacheCompaction = responsesWireCompaction(event)
 	}
 	return event, nil
 }

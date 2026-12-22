@@ -426,7 +426,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
 	perCallSearch := relayInfo.RelayMode == relayconstant.RelayModeAlphaSearch
-	compact := relayInfo.RelayMode == relayconstant.RelayModeResponsesCompact
+	compact := relayInfo.RelayMode == relayconstant.RelayModeResponsesCompact ||
+		(relayInfo.RelayMode == relayconstant.RelayModeResponses && relayInfo.CodexCacheCompaction)
 	cacheUnavailable := perCallSearch || relayInfo.UsagePendingReview || relayInfo.EmptyUpstreamResponse ||
 		billingUsage == nil || billingUsage.CacheReadUnreported && billingUsage.PromptTokensDetails.CachedTokens == 0 ||
 		relayInfo.StreamStatus.DeliverySnapshot().UsageSource == "estimated"

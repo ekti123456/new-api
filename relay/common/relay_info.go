@@ -204,8 +204,11 @@ type RelayInfo struct {
 	BillingRequestDiagnostic *BillingRequestDiagnostic
 	CodexBilling             *CodexBillingObservation
 	ResponsesHistory         *ResponsesHistoryCounts
-	ResponsesRound           *ResponsesRoundLink
-	SearchObservation        *InternalSearchUsage
+	// Per attempt/frame, for cache statistics only. Never select a relay mode
+	// or change token prices on the basis of a turn label.
+	CodexCacheCompaction bool
+	ResponsesRound       *ResponsesRoundLink
+	SearchObservation    *InternalSearchUsage
 
 	Request dto.Request
 

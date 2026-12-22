@@ -31,6 +31,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	info.InitChannelMeta(c)
 	info.RuntimeHeadersOverride = nil
 	info.ResponsesHistory = nil
+	info.CodexCacheCompaction = false
 	info.UseRuntimeHeadersOverride = false
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
 		!common.IsResponsesCompactAPIType(info.ApiType) {
@@ -115,6 +116,9 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 		if trackHistory {
 			info.ResponsesHistory = responsesHistoryCounts(responsesReq.Input, nil, true)
+			// Inspect the already parsed fields. Do not read, seek or rebuild
+			// the signed passthrough body for cache statistics.
+			info.CodexCacheCompaction = responsesInputCompaction(responsesReq.Input, responsesReq.ClientMetadata)
 		}
 		requestBody = common.ReaderOnly(storage)
 	} else {
@@ -150,6 +154,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 
 		if trackHistory {
 			info.ResponsesHistory = responsesHistoryCounts(responsesReq.Input, jsonData, false)
+			info.CodexCacheCompaction = responsesWireCompaction(jsonData)
 		}
 		logger.LogDebug(c, "requestBody: %s", jsonData)
 		body, size, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
@@ -175,6 +180,11 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 
 	if resp != nil {
 		httpResp = resp.(*http.Response)
+		if trackHistory && httpResp.Request != nil && !info.CodexCacheCompaction {
+			// Use the effective header after channel overrides, not a header
+			// the client supplied but the selected channel removed.
+			info.CodexCacheCompaction = responsesTurnCompaction(httpResp.Request.Header.Get("X-Codex-Turn-Metadata"))
+		}
 
 		if relaychannel.SWDeliveryUnconfirmed(httpResp) {
 			_ = httpResp.Body.Close()
