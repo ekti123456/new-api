@@ -21,6 +21,7 @@ type streamFrame struct {
 type SSEEventScanner struct {
 	lines      *bufio.Scanner
 	onLine     func() bool
+	keepalive  chan<- struct{}
 	started    bool
 	jsonEvents bool
 	limit      int
@@ -66,6 +67,17 @@ func (s *SSEEventScanner) Scan() bool {
 		if strings.HasPrefix(line, "event:") {
 			if s.jsonEvents && len(line) <= 144 {
 				s.frame.Name = strings.TrimSpace(line[6:])
+			}
+			continue
+		}
+		// Recognize only the fixed Codex2 transport comment. Never pass
+		// arbitrary upstream comments or diagnostic metadata to the client.
+		if line == codexKeepalive && s.keepalive != nil {
+			// Coalesce pending pulses without blocking the reader or taking
+			// space in the queue for real events.
+			select {
+			case s.keepalive <- struct{}{}:
+			default:
 			}
 			continue
 		}

@@ -167,6 +167,10 @@ func StringData(c *gin.Context, str string) error {
 }
 
 func PingData(c *gin.Context) error {
+	return writeStreamComment(c, ": PING\n\n")
+}
+
+func writeStreamComment(c *gin.Context, ping string) error {
 	if c == nil || c.Writer == nil {
 		return errors.New("context or writer is nil")
 	}
@@ -175,7 +179,6 @@ func PingData(c *gin.Context) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	const ping = ": PING\n\n"
 	if n, err := c.Writer.Write([]byte(ping)); err != nil {
 		return fmt.Errorf("write ping data failed: %w", err)
 	} else if n != len(ping) {

@@ -857,6 +857,28 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 	return options
 }
 
+// OpenAI event streams can still return a retriable HTTP error while waiting
+// for headers or the first accepted event. Only the stream writer may ping.
+func (info *RelayInfo) IsOpenAIEventStream() bool {
+	return info.IsStream && (info.RelayFormat == types.RelayFormatOpenAI || info.RelayFormat == types.RelayFormatOpenAIResponses)
+}
+
+// ResetUncommittedStream starts a retry after a failed, invisible stream.
+// Preserve the original request clock and reservation. Only the attempt
+// that actually answers may determine the receipt and first-response time.
+func (info *RelayInfo) ResetUncommittedStream() {
+	info.UsagePendingReview = false
+	info.EmptyUpstreamResponse = false
+	info.StreamStatus = nil
+	info.StreamRead = nil
+	info.CodexBilling = nil
+	info.CodexUpstreamFirstResponse = nil
+	info.SendResponseCount = 0
+	info.ReceivedResponseCount = 0
+	info.FirstResponseTime = info.StartTime.Add(-time.Second)
+	info.isFirstResponse = true
+}
+
 func (info *RelayInfo) SetFirstResponseTime() {
 	if info.isFirstResponse {
 		info.FirstResponseTime = time.Now()

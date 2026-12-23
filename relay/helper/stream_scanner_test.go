@@ -11,10 +11,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -328,98 +330,195 @@ func TestStreamScannerHandler_ClientCancelAbortsUpstreamAndReturns(t *testing.T)
 
 // ---------- Ping tests ----------
 
-func TestStreamScannerHandler_PingSentDuringSlowUpstream(t *testing.T) {
-	setting := operation_setting.GetGeneralSetting()
-	oldEnabled := setting.PingIntervalEnabled
-	oldSeconds := setting.PingIntervalSeconds
-	setting.PingIntervalEnabled = true
-	setting.PingIntervalSeconds = 1
+// These tests advance a virtual clock. Each wait drains both the upstream
+// reader and the client writer before we inspect the actual SSE bytes.
+func streamPingSettings(t *testing.T, seconds, timeout int) {
+	t.Helper()
+	settings := operation_setting.GetGeneralSetting()
+	enabled, interval, oldTimeout := settings.PingIntervalEnabled, settings.PingIntervalSeconds, constant.StreamingTimeout
 	t.Cleanup(func() {
-		setting.PingIntervalEnabled = oldEnabled
-		setting.PingIntervalSeconds = oldSeconds
+		settings.PingIntervalEnabled, settings.PingIntervalSeconds = enabled, interval
+		constant.StreamingTimeout = oldTimeout
 	})
-
-	pr, pw := io.Pipe()
-	go func() {
-		defer pw.Close()
-		for i := 0; i < 4; i++ {
-			fmt.Fprintf(pw, "data: chunk_%d\n", i)
-			time.Sleep(400 * time.Millisecond)
-		}
-		fmt.Fprint(pw, "data: [DONE]\n")
-	}()
-
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-
-	resp := &http.Response{Body: pr}
-	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
-
-	var count atomic.Int64
-	done := make(chan struct{})
-	go func() {
-		StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
-			count.Add(1)
-		})
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for stream to finish")
-	}
-
-	assert.Equal(t, int64(4), count.Load())
-
-	body := recorder.Body.String()
-	pingCount := strings.Count(body, ": PING")
-	assert.GreaterOrEqual(t, pingCount, 1,
-		"expected at least 1 ping during slow stream with 1s interval; got %d", pingCount)
+	settings.PingIntervalEnabled, settings.PingIntervalSeconds = seconds > 0, seconds
+	constant.StreamingTimeout = timeout
 }
 
-func TestStreamScannerHandler_PingDisabledByRelayInfo(t *testing.T) {
-	setting := operation_setting.GetGeneralSetting()
-	oldEnabled := setting.PingIntervalEnabled
-	oldSeconds := setting.PingIntervalSeconds
-	setting.PingIntervalEnabled = true
-	setting.PingIntervalSeconds = 1
-	t.Cleanup(func() {
-		setting.PingIntervalEnabled = oldEnabled
-		setting.PingIntervalSeconds = oldSeconds
-	})
-
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-
-	resp := &http.Response{Body: io.NopCloser(strings.NewReader(buildSSEBody(5)))}
-	info := &relaycommon.RelayInfo{
-		DisablePing: true,
-		ChannelMeta: &relaycommon.ChannelMeta{},
-	}
-
-	var count atomic.Int64
-	done := make(chan struct{})
-	go func() {
-		StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
-			count.Add(1)
+func TestStreamScannerHandler_PingSentDuringSlowUpstream(t *testing.T) {
+	streamPingSettings(t, 10, 60)
+	synctest.Test(t, func(t *testing.T) {
+		in, out := io.Pipe()
+		defer out.Close()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		client := &heartbeatRecorder{ResponseWriter: c.Writer}
+		c.Writer = client
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		info := relaycommon.GenRelayInfoOpenAI(c, nil)
+		info.IsStream = true
+		go StreamScannerHandler(c, &http.Response{Body: in}, info, func(data string, sr *StreamResult) {
+			if data == "filtered" {
+				return
+			}
+			if err := StringData(c, data); err != nil {
+				sr.Stop(err)
+			}
 		})
-		close(done)
-	}()
+		_, err := io.WriteString(out, ": keepalive\n\ndata: filtered\n\n")
+		require.NoError(t, err)
+		time.Sleep(12 * time.Second)
+		synctest.Wait()
+		require.False(t, c.Writer.Written(), "upstream input alone must not commit HTTP 200")
+		_, err = io.WriteString(out, "data: first\n\n")
+		require.NoError(t, err)
+		time.Sleep(9 * time.Second)
+		lastVisible := time.Now()
+		_, err = io.WriteString(out, "data: second\n\n")
+		require.NoError(t, err)
+		time.Sleep(9 * time.Second)
+		_, err = io.WriteString(out, "data: filtered\n\n: private\n\n")
+		require.NoError(t, err)
+		time.Sleep(11 * time.Second)
+		synctest.Wait()
+		_, err = io.WriteString(out, "data: [DONE]\n\n")
+		require.NoError(t, err)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		assert.Equal(t, "data: first\n\ndata: second\n\n: PING\n\n: PING\n\n", rec.Body.String())
+		assert.Equal(t, []time.Time{lastVisible.Add(10 * time.Second), lastVisible.Add(20 * time.Second)}, client.pings)
+		assert.Equal(t, 4, info.ReceivedResponseCount)
+		assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+	})
+}
 
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out")
+func TestStreamScannerHandler_CodexKeepaliveScope(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		bound, disable bool
+		local          int
+		want           string
+	}{
+		{"existing upstream pulse", true, false, 0, ": keepalive\n\n"},
+		{"slower local interval", true, false, 60, ": keepalive\n\n"},
+		{"local ping just sent", true, false, 10, ": PING\n\n"},
+		{"unbound channel", false, false, 0, ""},
+		{"both disabled", true, true, 10, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			streamPingSettings(t, tc.local, 60)
+			synctest.Test(t, func(t *testing.T) {
+				in, out := io.Pipe()
+				defer out.Close()
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				info := relaycommon.GenRelayInfoResponses(c, &dto.OpenAIResponsesRequest{})
+				info.IsStream, info.DisablePing = true, tc.disable
+				if tc.bound {
+					info.CodexBilling = &relaycommon.CodexBillingObservation{}
+				}
+				go StreamScannerWithUsage(c, &http.Response{Body: in}, info, func(data string, sr *StreamResult) {
+					if err := StringData(c, data); err != nil {
+						sr.Stop(err)
+					}
+				}, func(string) bool { return false })
+				_, err := io.WriteString(out, ": keepalive\n\n")
+				require.NoError(t, err)
+				time.Sleep(15 * time.Second)
+				synctest.Wait()
+				require.False(t, info.HasSendResponse())
+				require.False(t, c.Writer.Written())
+				first := time.Now()
+				_, err = io.WriteString(out, "data: start\n\n: keepalive\n\n")
+				require.NoError(t, err)
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				_, err = io.WriteString(out, ": keepalive private\n\n: codex2api_dispatch private\n\n: keepalive\r\n\r\n: keepalive\n\n")
+				require.NoError(t, err)
+				synctest.Wait()
+				_, err = io.WriteString(out, "data: end\n\ndata: [DONE]\n\n")
+				require.NoError(t, err)
+				synctest.Wait()
+				assert.Equal(t, "data: start\n\n"+tc.want+"data: end\n\n", rec.Body.String())
+				assert.Equal(t, first, info.FirstResponseTime)
+				assert.Equal(t, 2, info.ReceivedResponseCount)
+				assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+			})
+		})
 	}
+}
 
-	assert.Equal(t, int64(5), count.Load())
+func TestStreamHeartbeatDoesNotExtendUpstreamTimeout(t *testing.T) {
+	streamPingSettings(t, 2, 5)
+	synctest.Test(t, func(t *testing.T) {
+		in, out := io.Pipe()
+		defer out.Close()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{IsStream: true}
+		go StreamScannerHandler(c, &http.Response{Body: in}, info, func(data string, sr *StreamResult) {
+			if err := StringData(c, data); err != nil {
+				sr.Stop(err)
+			}
+		})
+		_, err := io.WriteString(out, "data: first\n\n")
+		require.NoError(t, err)
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, relaycommon.StreamEndReasonTimeout, info.StreamStatus.EndReason)
+		assert.Equal(t, "data: first\n\n: PING\n\n: PING\n\n", rec.Body.String())
+		assert.Equal(t, 1, info.ReceivedResponseCount)
+	})
+}
 
-	body := recorder.Body.String()
-	pingCount := strings.Count(body, ": PING")
-	assert.Equal(t, 0, pingCount, "pings should be disabled when DisablePing=true")
+type heartbeatRecorder struct {
+	gin.ResponseWriter
+	pings []time.Time
+	fail  bool
+}
+
+func (w *heartbeatRecorder) Write(data []byte) (int, error) {
+	if strings.HasPrefix(string(data), ": ") {
+		w.pings = append(w.pings, time.Now())
+		if w.fail {
+			return 0, io.ErrClosedPipe
+		}
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func TestStreamHeartbeatFailureStillReadsFinalUsage(t *testing.T) {
+	streamPingSettings(t, 2, 60)
+	synctest.Test(t, func(t *testing.T) {
+		in, out := io.Pipe()
+		defer out.Close()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Writer = &heartbeatRecorder{ResponseWriter: c.Writer, fail: true}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{IsStream: true}
+		var receipts []string
+		go StreamScannerWithUsage(c, &http.Response{Body: in}, info, func(data string, sr *StreamResult) {
+			if err := StringData(c, data); err != nil {
+				sr.ClientGone(err)
+			}
+		}, func(data string) bool {
+			receipts = append(receipts, data)
+			return data == "receipt"
+		})
+		_, err := io.WriteString(out, "data: first\n\n")
+		require.NoError(t, err)
+		time.Sleep(3 * time.Second)
+		_, err = io.WriteString(out, "data: receipt\n\n")
+		require.NoError(t, err)
+		synctest.Wait()
+		assert.Equal(t, []string{"receipt"}, receipts)
+		assert.Equal(t, "data: first\n\n", rec.Body.String())
+		assert.Equal(t, relaycommon.StreamEndReasonPingFail, info.StreamStatus.EndReason)
+		require.NotNil(t, info.StreamRead)
+		assert.Equal(t, "heartbeat_write", info.StreamRead.Cancel)
+	})
 }
 
 // ---------- StreamStatus integration ----------

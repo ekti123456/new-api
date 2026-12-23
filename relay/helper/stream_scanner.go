@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
 
@@ -52,13 +51,23 @@ func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 	return scanner
 }
 
+var codexSSEHeaders = [...]string{"OpenAI-Model", "X-Reasoning-Included", "X-Models-Etag", "X-Codex-Turn-State"}
+
+// ClearCodexSSEHeaders drops transport state staged by an uncommitted
+// attempt, even when the next channel omits one of the headers entirely.
+func ClearCodexSSEHeaders(c *gin.Context) {
+	for _, name := range codexSSEHeaders {
+		c.Writer.Header().Del(name)
+	}
+}
+
 func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
 	if c == nil || c.Writer == nil || resp == nil {
 		return
 	}
 	// Codex reads these before consuming SSE: the actual model, reasoning
 	// presence, model-list refresh signal, and the next request's turn state.
-	for _, name := range []string{"OpenAI-Model", "X-Reasoning-Included", "X-Models-Etag", "X-Codex-Turn-State"} {
+	for _, name := range codexSSEHeaders {
 		values := resp.Header.Values(name)
 		if !service.ShouldCopyUpstreamHeader(c, name, values) {
 			continue
@@ -121,8 +130,6 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞
 		scanner     = NewOpenAIEventScanner(resp.Body)
 		ticker      = time.NewTicker(streamingTimeout)
-		pingTicker  *time.Ticker
-		writeMutex  sync.Mutex     // Mutex to protect concurrent writes
 		wg          sync.WaitGroup // 用于等待所有 goroutine 退出
 		cleanupOnce sync.Once
 		stopOnce    sync.Once
@@ -134,22 +141,14 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 		})
 	}
 
-	generalSettings := operation_setting.GetGeneralSetting()
-	pingEnabled := generalSettings.PingIntervalEnabled && !info.DisablePing
-	pingInterval := time.Duration(generalSettings.PingIntervalSeconds) * time.Second
-	if pingInterval <= 0 {
-		pingInterval = DefaultPingInterval
-	}
-
-	if pingEnabled {
-		pingTicker = time.NewTicker(pingInterval)
-	}
+	heartbeat := newStreamHeartbeat(info)
+	scanner.keepalive = heartbeat.upstream
 
 	logger.LogDebug(c, "relay timeout seconds: %d", common.RelayTimeout)
 	logger.LogDebug(c, "relay max idle conns: %d", common.RelayMaxIdleConns)
 	logger.LogDebug(c, "relay max idle conns per host: %d", common.RelayMaxIdleConnsPerHost)
 	logger.LogDebug(c, "streaming timeout seconds: %d", int64(streamingTimeout.Seconds()))
-	logger.LogDebug(c, "ping interval seconds: %d", int64(pingInterval.Seconds()))
+	logger.LogDebug(c, "ping interval seconds: %d", int64(heartbeat.interval.Seconds()))
 
 	cleanup := func() {
 		cleanupOnce.Do(func() {
@@ -160,10 +159,6 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			}
 
 			ticker.Stop()
-			if pingTicker != nil {
-				pingTicker.Stop()
-			}
-
 			wg.Wait()
 		})
 	}
@@ -186,64 +181,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 
 	ctx = context.WithValue(ctx, "stop_chan", stopChan)
 
-	// Handle ping data sending with improved error handling
-	if pingEnabled && pingTicker != nil {
-		wg.Add(1)
-		gopool.Go(func() {
-			defer func() {
-				if r := recover(); r != nil {
-					logger.LogError(c, fmt.Sprintf("ping goroutine panic: %v", r))
-					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPanic, fmt.Errorf("ping panic: %v", r))
-					stop()
-				}
-				logger.LogDebug(c, "ping goroutine exited")
-				wg.Done()
-			}()
-
-			// 添加超时保护，防止 goroutine 无限运行
-			maxPingDuration := 30 * time.Minute // 最大 ping 持续时间
-			pingTimeout := time.NewTimer(maxPingDuration)
-			defer pingTimeout.Stop()
-
-			for {
-				select {
-				case <-pingTicker.C:
-					var err error
-					func() {
-						writeMutex.Lock()
-						defer writeMutex.Unlock()
-						if clientCtx.Err() != nil {
-							return
-						}
-						defer BeginStreamWrite(c)()
-						err = PingData(c)
-					}()
-					if err != nil {
-						logger.LogError(c, "ping data error: "+err.Error())
-						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPingFail, err)
-						if clientGone != nil {
-							clientGone()
-						}
-						return
-					}
-					logger.LogDebug(c, "ping data sent")
-				case <-ctx.Done():
-					return
-				case <-stopChan:
-					return
-				case <-clientCtx.Done():
-					// 监听客户端断开连接
-					return
-				case <-pingTimeout.C:
-					logger.LogError(c, "ping goroutine max duration reached")
-					return
-				}
-			}
-		})
-	}
-
 	dataChan := make(chan streamFrame, 10)
-
 	wg.Add(1)
 	gopool.Go(func() {
 		defer func() {
@@ -256,7 +194,38 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 		}()
 		sr := newStreamResult(info.StreamStatus)
 		sr.clientGone = clientGone
-		for frame := range dataChan {
+		defer heartbeat.stop()
+		trackWrites := heartbeat.interval > 0 || heartbeat.upstream != nil
+		for {
+			var frame streamFrame
+			var haveData, upstreamPulse bool
+			select {
+			case frame, haveData = <-dataChan:
+				if !haveData {
+					return
+				}
+			case <-heartbeat.upstream:
+				upstreamPulse = true
+			case <-heartbeat.due:
+			}
+			if !haveData {
+				select {
+				case <-stopChan:
+					continue
+				default:
+				}
+				if ctx.Err() != nil || clientCtx.Err() != nil || info.StreamStatus.DeliverySnapshot().TerminalEvent != "" {
+					continue
+				}
+				if err := heartbeat.send(c, upstreamPulse); err != nil {
+					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPingFail, err)
+					if clientGone == nil {
+						return
+					}
+					clientGone()
+				}
+				continue
+			}
 			data := frame.Data
 			if readUsage != nil && clientCtx.Err() != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, clientCtx.Err())
@@ -272,14 +241,21 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			}
 			sr.reset()
 			sr.EventName = frame.Name
+			var before int
+			if trackWrites {
+				before = max(0, c.Writer.Size())
+			}
 			func() {
-				writeMutex.Lock()
-				defer writeMutex.Unlock()
 				defer BeginStreamWrite(c)()
 				dataHandler(data, sr)
 			}()
 			if sr.IsStopped() {
 				return
+			}
+			// A parsed frame may be filtered, buffered, or usage-only. Only
+			// bytes actually written to the client reset downstream idleness.
+			if trackWrites && c.Writer.Size() > before && clientCtx.Err() == nil {
+				heartbeat.wrote()
 			}
 		}
 	})

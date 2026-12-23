@@ -126,6 +126,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				return
 			}
 			if !c.Writer.Written() && c.GetBool("event_stream_headers_set") {
+				helper.ClearCodexSSEHeaders(c)
 				c.Header("Content-Type", "application/json; charset=utf-8")
 			}
 			switch relayFormat {
@@ -292,6 +293,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
 
+		// Cross-group retries can restart the numeric retry counter at zero.
+		if relayInfo.StreamStatus != nil && relayInfo.IsOpenAIEventStream() && !c.Writer.Written() {
+			helper.ClearCodexSSEHeaders(c)
+			relayInfo.ResetUncommittedStream()
+		}
 		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
 
 		switch relayFormat {
