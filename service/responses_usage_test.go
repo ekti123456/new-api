@@ -24,6 +24,53 @@ const legacyGeminiUsage = `{
 	}}
 }`
 
+func TestGeminiChatZeroAliasesNeedVerifiedChatCounts(t *testing.T) {
+	const raw = `{"input_tokens":0,"output_tokens":0,"prompt_tokens":15,"completion_tokens":8,"total_tokens":23,
+		"prompt_tokens_details":{"cached_tokens":10},"billing_usage":{"source":"gemini_chat","semantic":"gemini",
+		"gemini_usage_metadata":{"promptTokenCount":12,"toolUsePromptTokenCount":3,"candidatesTokenCount":1,
+		"thoughtsTokenCount":7,"totalTokenCount":23,"cachedContentTokenCount":10}}}`
+	var u dto.Usage
+	require.NoError(t, common.UnmarshalJsonStr(raw, &u))
+	for _, completed := range []bool{true, false} {
+		require.False(t, NormalizeOpenAIReceipt(gjson.Parse(raw), &u, completed))
+	}
+	require.True(t, NormalizeChatReceipt(gjson.Parse(raw), &u))
+	assert.Equal(t, 15, u.InputTokens)
+	assert.Equal(t, 8, u.OutputTokens)
+	assert.Equal(t, 10, u.InputTokensDetails.CachedTokens)
+	assert.Equal(t, 7, effectiveBillingUsage(&u).CompletionTokenDetails.ReasoningTokens)
+
+	const meta = "billing_usage.gemini_usage_metadata."
+	for _, tc := range []struct {
+		path  string
+		value any
+	}{
+		{"input_tokens", 1},
+		{"input_tokens", nil},
+		{"output_tokens", 1},
+		{"completion_tokens", nil},
+		{"total_tokens", 22},
+		{"prompt_tokens_details.cached_tokens", 9},
+		{"input_tokens_details.cached_tokens", 0},
+		{"usage_source", "estimated"},
+		{"billing_usage", nil},
+		{"billing_usage.semantic", "openai"},
+		{"billing_usage.estimated", true},
+		{meta + "toolUsePromptTokenCount", 2},
+		{meta + "thoughtsTokenCount", 6},
+		{meta + "cachedContentTokenCount", 11},
+		{meta + "totalTokenCount", 24},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			data, err := sjson.Set(raw, tc.path, tc.value)
+			require.NoError(t, err)
+			var usage dto.Usage
+			require.NoError(t, common.UnmarshalJsonStr(data, &usage))
+			require.False(t, NormalizeChatReceipt(gjson.Parse(data), &usage))
+		})
+	}
+}
+
 func TestGeminiResponsesLegacyCacheRequiresCorroboration(t *testing.T) {
 	const meta = "billing_usage.gemini_usage_metadata."
 	for _, tc := range []struct {

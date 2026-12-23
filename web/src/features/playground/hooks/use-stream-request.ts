@@ -24,10 +24,9 @@ import { getFreshAuthHeaders } from '@/lib/api'
 import { API_ENDPOINTS, ERROR_MESSAGES } from '../constants'
 import {
   getStreamReadyStateError,
-  isStreamClosedReadyState,
   isStreamDoneMessage,
   parseStreamErrorDetails,
-  parseStreamMessageUpdates,
+  parseStreamMessage,
 } from '../lib'
 import type { ChatCompletionRequest } from '../types'
 
@@ -121,7 +120,11 @@ export function createStreamRequestController(
       }
 
       try {
-        const updates = parseStreamMessageUpdates(data)
+        const updates = parseStreamMessage(data)
+        if (!Array.isArray(updates)) {
+          handleError(updates.errorMessage, updates.errorCode)
+          return
+        }
 
         for (const update of updates) {
           callbacks.onUpdate(update.type, update.chunk)
@@ -135,18 +138,14 @@ export function createStreamRequestController(
 
     nextSource.addEventListener('error', (event) => {
       if (!isCurrent() || completed) return
-      if (!isStreamClosedReadyState(nextSource.readyState)) {
-        // eslint-disable-next-line no-console
-        console.error('SSE Error:', event)
-        const { errorCode, errorMessage } = parseStreamErrorDetails(event.data)
-        handleError(errorMessage, errorCode)
-      }
+      const { errorCode, errorMessage } = parseStreamErrorDetails(event.data)
+      handleError(errorMessage, errorCode)
     })
 
     nextSource.addEventListener('readystatechange', (event) => {
       if (!isCurrent() || completed) return
       const errorMessage = getStreamReadyStateError(
-        event.readyState,
+        event.readyState ?? nextSource.readyState,
         nextSource
       )
 
@@ -193,6 +192,7 @@ export function useStreamRequest() {
       getHeaders: getFreshAuthHeaders,
       createSource: (payload, headers) =>
         new SSE(API_ENDPOINTS.CHAT_COMPLETIONS, {
+          start: false,
           headers,
           method: 'POST',
           payload: JSON.stringify(payload),

@@ -49,6 +49,7 @@ export interface Message {
   isContentComplete?: boolean
   status?: MessageStatus
   errorCode?: string | null
+  streamError?: string
 }
 
 // API payload types

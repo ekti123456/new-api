@@ -38,7 +38,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	rawUsage := gjson.GetBytes(body, "usage")
-	verified := service.NormalizeOpenAIReceipt(rawUsage, &chatResp.Usage, false)
+	verified := service.NormalizeChatReceipt(rawUsage, &chatResp.Usage)
 	if !verified && (rawUsage.Exists() || requiresFinalUsage(info)) {
 		chatResp.Usage = *service.PendingUsageReview(info)
 	}

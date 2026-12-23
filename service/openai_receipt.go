@@ -27,33 +27,22 @@ func receiptAliases(raw gjson.Result, a, b string, x, y int) (int, bool) {
 	return y, receiptCount(second, y)
 }
 
-// Older Gemini bridges emitted an empty Chat alias alongside populated
-// Responses details. Only trust that layout if Gemini's billing snapshot
-// independently proves the same read count and both token totals.
-func matchesLegacyGeminiCache(raw gjson.Result, u *dto.Usage, input, output int) bool {
-	details := u.InputTokensDetails
-	if u.PromptTokensDetails != (dto.InputTokenDetails{}) || details == nil ||
-		details.CachedTokens <= 0 || details.CacheWriteTokens != 0 || details.CachedCreationTokens != 0 {
-		return false
-	}
+// Only Gemini's original, unestimated counters can corroborate a placeholder
+// in the other protocol's aliases. The caller checks the canonical fields.
+func matchesGeminiBillingSnapshot(raw gjson.Result, u *dto.Usage, input, output, cached int) bool {
 	b := u.BillingUsage
 	if b == nil || b.Source != dto.BillingUsageSourceGeminiChat || b.Semantic != dto.BillingUsageSemanticGemini ||
 		b.Estimated || b.OpenAIUsage != nil || b.ClaudeUsage != nil {
 		return false
 	}
 	m := b.GeminiUsageMetadata
-	if m == nil || m.BillingUsage != nil || m.CachedContentTokenCount != details.CachedTokens || m.TotalTokenCount != input+output {
+	if m == nil || m.BillingUsage != nil || m.CachedContentTokenCount != cached ||
+		m.TotalTokenCount != input+output || !receiptCount(raw.Get("total_tokens"), m.TotalTokenCount) {
 		return false
 	}
 	// Use differences so two untrusted counters cannot overflow on addition.
 	if m.PromptTokenCount < 0 || m.PromptTokenCount > input || m.ToolUsePromptTokenCount != input-m.PromptTokenCount ||
 		m.CandidatesTokenCount < 0 || m.CandidatesTokenCount > output || m.ThoughtsTokenCount != output-m.CandidatesTokenCount {
-		return false
-	}
-	// The caller already checked every present alias. Require the actual
-	// Responses fields here, not just a Chat count or prompt_cache_hit_tokens.
-	if !raw.Get("input_tokens").Exists() || !raw.Get("output_tokens").Exists() ||
-		!raw.Get("total_tokens").Exists() || !raw.Get("input_tokens_details.cached_tokens").Exists() {
 		return false
 	}
 	meta := raw.Get("billing_usage.gemini_usage_metadata")
@@ -63,6 +52,39 @@ func matchesLegacyGeminiCache(raw gjson.Result, u *dto.Usage, input, output int)
 		receiptCount(meta.Get("toolUsePromptTokenCount"), m.ToolUsePromptTokenCount) &&
 		receiptCount(meta.Get("candidatesTokenCount"), m.CandidatesTokenCount) &&
 		receiptCount(meta.Get("thoughtsTokenCount"), m.ThoughtsTokenCount)
+}
+
+// Older Gemini Responses bridges emitted an empty Chat cache detail object.
+func matchesLegacyGeminiCache(raw gjson.Result, u *dto.Usage, input, output int) bool {
+	details := u.InputTokensDetails
+	return u.PromptTokensDetails == (dto.InputTokenDetails{}) && details != nil &&
+		details.CachedTokens > 0 && details.CacheWriteTokens == 0 && details.CachedCreationTokens == 0 &&
+		raw.Get("input_tokens").Exists() && raw.Get("output_tokens").Exists() &&
+		raw.Get("input_tokens_details.cached_tokens").Exists() &&
+		matchesGeminiBillingSnapshot(raw, u, input, output, details.CachedTokens)
+}
+
+// NormalizeChatReceipt also accepts the inverse bridge layout. A Chat
+// completion can carry two literal zero Responses aliases on its final
+// usage frame. Never apply this exception to a Responses or Compact event.
+func NormalizeChatReceipt(raw gjson.Result, u *dto.Usage) bool {
+	if u == nil || u.BillingUsage == nil || u.InputTokens != 0 || u.OutputTokens != 0 ||
+		!receiptCount(raw.Get("input_tokens"), 0) || !receiptCount(raw.Get("output_tokens"), 0) {
+		return NormalizeOpenAIReceipt(raw, u, false)
+	}
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 {
+		return NormalizeOpenAIReceipt(raw, u, false)
+	}
+	d := u.PromptTokensDetails
+	if strings.EqualFold(strings.TrimSpace(u.UsageSource), "estimated") ||
+		!receiptCount(raw.Get("prompt_tokens"), u.PromptTokens) || !receiptCount(raw.Get("completion_tokens"), u.CompletionTokens) ||
+		u.PromptTokens > math.MaxInt-u.CompletionTokens || u.TotalTokens != u.PromptTokens+u.CompletionTokens ||
+		!receiptCount(raw.Get("prompt_tokens_details.cached_tokens"), d.CachedTokens) ||
+		d.CacheWriteTokens != 0 || d.CachedCreationTokens != 0 ||
+		!matchesGeminiBillingSnapshot(raw, u, u.PromptTokens, u.CompletionTokens, d.CachedTokens) {
+		return false
+	}
+	return normalizeReceiptDetails(raw, u, u.PromptTokens, u.CompletionTokens, false)
 }
 
 // NormalizeOpenAIReceipt is shared by Chat and Responses, including WS. Do
@@ -87,6 +109,10 @@ func NormalizeOpenAIReceipt(raw gjson.Result, u *dto.Usage, completedResponses b
 	if input > math.MaxInt-output || total.Exists() && (!receiptCount(total, u.TotalTokens) || u.TotalTokens != input+output) {
 		return false
 	}
+	return normalizeReceiptDetails(raw, u, input, output, completedResponses)
+}
+
+func normalizeReceiptDetails(raw gjson.Result, u *dto.Usage, input, output int, completedResponses bool) bool {
 	details := u.PromptTokensDetails
 	if u.InputTokensDetails != nil {
 		alt := *u.InputTokensDetails

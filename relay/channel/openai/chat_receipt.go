@@ -85,7 +85,7 @@ func (r *chatReceipt) observe(data string, afterCancel bool) *dto.ChatCompletion
 		r.reject("unbound chat receipt")
 		return nil
 	}
-	if !service.NormalizeOpenAIReceipt(raw, chunk.Usage, false) {
+	if !service.NormalizeChatReceipt(raw, chunk.Usage) {
 		r.reject("invalid chat receipt")
 		return nil
 	}

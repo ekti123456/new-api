@@ -126,40 +126,35 @@ export function PlaygroundMessageContent({
         </div>
       )}
 
-      {isError && (
+      {showMessageContent &&
+        (!isError || message.streamError) &&
+        (isSourceVisible ? (
+          <CodeBlock
+            code={versionContent}
+            className='my-0 group-[.is-assistant]:w-full group-[.is-assistant]:max-w-[78ch]'
+            collapsedLines={24}
+            defaultCollapsed={false}
+            language='markdown'
+            maxExpandedLines={48}
+            showLineNumbers
+            showToolbar
+            title={t('Raw response')}
+          >
+            <CodeBlockCopyButton />
+          </CodeBlock>
+        ) : (
+          <MessageContent
+            variant='flat'
+            className={cn(getMessageContentStyles())}
+          >
+            <Response final={isMessageFinal}>{displayContent}</Response>
+          </MessageContent>
+        ))}
+      {isError && <MessageError message={message} className='mb-2' />}
+      {(isError || showMessageContent) && (
         <>
-          <MessageError message={message} className='mb-2' />
           <MessageMetadata alignment={alignment} message={message} />
-          {errorActions}
-        </>
-      )}
-
-      {!isError && showMessageContent && (
-        <>
-          {isSourceVisible ? (
-            <CodeBlock
-              code={versionContent}
-              className='my-0 group-[.is-assistant]:w-full group-[.is-assistant]:max-w-[78ch]'
-              collapsedLines={24}
-              defaultCollapsed={false}
-              language='markdown'
-              maxExpandedLines={48}
-              showLineNumbers
-              showToolbar
-              title={t('Raw response')}
-            >
-              <CodeBlockCopyButton />
-            </CodeBlock>
-          ) : (
-            <MessageContent
-              variant='flat'
-              className={cn(getMessageContentStyles())}
-            >
-              <Response final={isMessageFinal}>{displayContent}</Response>
-            </MessageContent>
-          )}
-          <MessageMetadata alignment={alignment} message={message} />
-          {actions}
+          {isError ? errorActions : actions}
         </>
       )}
     </div>

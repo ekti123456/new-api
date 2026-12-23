@@ -64,8 +64,18 @@ export function parseStreamErrorDetails(data?: string): StreamErrorDetails {
   }
 }
 
-export function parseStreamMessageUpdates(data: string): StreamMessageUpdate[] {
-  const chunk = JSON.parse(data) as ChatCompletionChunk
+export function parseStreamMessage(
+  data: string
+): StreamMessageUpdate[] | StreamErrorDetails {
+  const chunk = JSON.parse(data) as ChatCompletionChunk & StreamErrorPayload
+  // A committed Chat stream carries failures in a normal data frame, not
+  // necessarily a named SSE error event.
+  if (chunk.error != null) {
+    return {
+      errorCode: chunk.error.code || undefined,
+      errorMessage: chunk.error.message || ERROR_MESSAGES.API_REQUEST_ERROR,
+    }
+  }
   const delta = chunk.choices?.[0]?.delta
 
   if (!delta) {
@@ -86,7 +96,7 @@ export function parseStreamMessageUpdates(data: string): StreamMessageUpdate[] {
 }
 
 export function isStreamDoneMessage(data: string): boolean {
-  return data === STREAM_DONE_MESSAGE
+  return data.trim() === STREAM_DONE_MESSAGE
 }
 
 export function isStreamClosedReadyState(readyState?: number): boolean {
@@ -108,5 +118,9 @@ export function getStreamReadyStateError(
     return `HTTP ${status}: ${ERROR_MESSAGES.CONNECTION_CLOSED}`
   }
 
-  return null
+  // sse.js emits CLOSED on an HTTP 200 EOF as well. The controller has
+  // already consumed [DONE] on success, so an active turn is incomplete.
+  return isStreamClosedReadyState(eventReadyState)
+    ? ERROR_MESSAGES.INTERRUPTED
+    : null
 }

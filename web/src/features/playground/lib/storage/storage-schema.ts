@@ -86,6 +86,7 @@ const messageSchema = z.object({
   isContentComplete: z.boolean().optional(),
   status: messageStatusSchema.optional(),
   errorCode: z.string().nullable().optional(),
+  streamError: z.string().optional(),
 })
 
 export const messagesSchema = z.array(messageSchema)

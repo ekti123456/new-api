@@ -120,6 +120,23 @@ func recordChatReceiptFormat(c *gin.Context, info *relaycommon.RelayInfo, usage 
 	info.FinalRequestRelayFormat = types.RelayFormatOpenAI
 }
 
+// Keep provider extensions and the original chunk identity when forwarding
+// a verified Gemini Chat receipt. Change only the two placeholder counts.
+func repairGeminiChatAliases(data []byte, usage *dto.Usage) ([]byte, error) {
+	if usage == nil || usage.BillingUsage == nil || usage.BillingUsage.Source != dto.BillingUsageSourceGeminiChat {
+		return data, nil
+	}
+	raw := gjson.GetBytes(data, "usage")
+	if raw.Get("input_tokens").Raw != "0" || raw.Get("output_tokens").Raw != "0" {
+		return data, nil
+	}
+	data, err := sjson.SetBytes(data, "usage.input_tokens", usage.PromptTokens)
+	if err != nil {
+		return nil, err
+	}
+	return sjson.SetBytes(data, "usage.output_tokens", usage.CompletionTokens)
+}
+
 func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -266,7 +283,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var writeErr error
 	if info.ShouldIncludeUsage && !info.UsagePendingReview {
 		if receiptData != "" {
-			writeErr = sendStreamData(c, info, receiptData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			payload, err := repairGeminiChatAliases(common.StringToByteSlice(receiptData), usage)
+			if err != nil {
+				return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
+			}
+			writeErr = sendStreamData(c, info, string(payload), info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
 		} else {
 			response := helper.GenerateFinalUsageResponse(final.id, created, model, *usage)
 			response.SetSystemFingerprint(fingerprint)
@@ -364,7 +385,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		}
 		simpleResponse.Usage = *service.ResponseText2Usage(c, text.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usageModified = true
-	} else if !service.NormalizeOpenAIReceipt(rawUsage, &simpleResponse.Usage, false) {
+	} else if !service.NormalizeChatReceipt(rawUsage, &simpleResponse.Usage) {
 		simpleResponse.Usage = *service.PendingUsageReview(info)
 	} else {
 		usageModified = !rawUsage.Get("prompt_tokens").Exists() || !rawUsage.Get("completion_tokens").Exists()
@@ -394,8 +415,11 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 			if err != nil {
 				return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 			}
-		} else {
-			break
+		} else if !info.UsagePendingReview && !usageModified {
+			responseBody, err = repairGeminiChatAliases(responseBody, &simpleResponse.Usage)
+			if err != nil {
+				return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
+			}
 		}
 	case types.RelayFormatClaude:
 		convertResult, err := relayconvert.ConvertResponse(c, info, types.RelayFormatClaude, &simpleResponse)
