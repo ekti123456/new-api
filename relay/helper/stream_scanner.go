@@ -29,9 +29,9 @@ const (
 	// but connected client (full TCP buffer, no server WriteTimeout) could hang
 	// the handler forever.
 	streamWriteTimeout = 30 * time.Second
-	// One short grace period for an in-flight usage event. Never extend it
+	// One grace period for an in-flight usage event. Never extend it
 	// for new deltas, heartbeats, or a second disconnect signal.
-	streamUsageGrace = 5 * time.Second
+	streamUsageGrace = 30 * time.Second
 )
 
 func getScannerBufferSize() int {

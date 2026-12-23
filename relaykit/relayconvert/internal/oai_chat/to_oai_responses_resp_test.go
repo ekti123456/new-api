@@ -20,7 +20,10 @@ func TestChatCompletionsResponseToResponsesPreservesTextToolCallsAndUsage(t *tes
 				FinishReason: "tool_calls",
 			},
 		},
-		Usage: dto.Usage{PromptTokens: 3, CompletionTokens: 5, TotalTokens: 8},
+		Usage: dto.Usage{
+			PromptTokens: 3, CompletionTokens: 5, TotalTokens: 8,
+			PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 2, TextTokens: 3},
+		},
 	}
 
 	resp, usage, err := ChatCompletionsResponseToResponsesResponse(chat, "resp_1")
@@ -32,6 +35,9 @@ func TestChatCompletionsResponseToResponsesPreservesTextToolCallsAndUsage(t *tes
 	assert.Equal(t, `"completed"`, string(resp.Status))
 	assert.Equal(t, 3, resp.Usage.InputTokens)
 	assert.Equal(t, 5, resp.Usage.OutputTokens)
+	require.NotNil(t, resp.Usage.InputTokensDetails)
+	assert.Equal(t, chat.Usage.PromptTokensDetails, *resp.Usage.InputTokensDetails)
+	assert.Equal(t, resp.Usage.InputTokensDetails.CachedTokens, resp.Usage.PromptTokensDetails.CachedTokens)
 	require.Len(t, resp.Output, 2)
 	assert.Equal(t, responsesOutputTypeMessage, resp.Output[0].Type)
 	assert.Equal(t, "I will call.", resp.Output[0].Content[0].Text)

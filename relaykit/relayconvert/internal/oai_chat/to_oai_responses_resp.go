@@ -142,6 +142,9 @@ func UsageFromChatUsage(src *dto.Usage) *dto.Usage {
 		src.PromptTokensDetails.TextTokens != 0 {
 		details := src.PromptTokensDetails
 		usage.InputTokensDetails = &details
+		// Unlike the optional cache-write fields, cached_tokens is always
+		// serialized on the Chat alias. Do not emit a contradictory miss.
+		usage.PromptTokensDetails.CachedTokens = details.CachedTokens
 	}
 	if src.CompletionTokenDetails.ReasoningTokens != 0 ||
 		src.CompletionTokenDetails.TextTokens != 0 ||

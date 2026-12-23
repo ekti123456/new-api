@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -140,6 +141,69 @@ func TestHTTPStreamDisconnectUsage(t *testing.T) {
 				assert.Equal(t, 80, usage.PromptTokensDetails.CachedTokens)
 				assert.Equal(t, 4, usage.PromptTokensDetails.CacheWriteTokens)
 			}
+		})
+	}
+}
+
+func TestResponsesDisconnectWaitsForFinalUsageUpToThirtySeconds(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 60
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+
+	for _, tc := range []struct {
+		name    string
+		receipt bool
+	}{
+		{"late receipt ends wait immediately", true},
+		{"more output cannot extend wait", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, rec, resp, info := newResponsesChatTestContext(t, "", true)
+				info.RelayMode = relayconstant.RelayModeResponses
+				info.RelayFormat = types.RelayFormatOpenAIResponses
+				ctx, cancel := context.WithCancel(c.Request.Context())
+				defer cancel()
+				c.Request = c.Request.WithContext(ctx)
+				c.Writer = &cancelOnStreamFlush{ResponseWriter: c.Writer, cancel: cancel}
+				reader, upstream := io.Pipe()
+				defer upstream.Close()
+				resp.Body = reader
+				written := make(chan struct{})
+				go func() {
+					defer close(written)
+					_, _ = io.WriteString(upstream, "data: "+`{"type":"response.created","response":{"id":"r","status":"in_progress"}}`+"\n\n")
+					<-ctx.Done()
+					// Virtual time. Keep the connection open after this event
+					// so the receipt or deadline, never EOF, must end the wait.
+					time.Sleep(29 * time.Second)
+					event := `{"type":"response.output_text.delta","delta":"late"}`
+					if tc.receipt {
+						event = `{"type":"response.completed","response":{"id":"r","status":"completed","usage":{"input_tokens":130862,"output_tokens":224,"total_tokens":131086,"input_tokens_details":{"cached_tokens":130840}}}}`
+					}
+					_, _ = io.WriteString(upstream, "data: "+event+"\n\n")
+				}()
+				start := time.Now()
+				usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+				elapsed := time.Since(start)
+				<-written
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+				assert.Equal(t, tc.receipt, info.StreamStatus.DeliverySnapshot().UsageAfterCancel)
+				assert.Equal(t, !tc.receipt, info.UsagePendingReview)
+				assert.NotContains(t, rec.Body.String(), "late")
+				assert.NotContains(t, rec.Body.String(), "response.completed")
+				if tc.receipt {
+					assert.Equal(t, 29*time.Second, elapsed)
+					assert.Equal(t, 130862, usage.PromptTokens)
+					assert.Equal(t, 224, usage.CompletionTokens)
+					assert.Equal(t, 130840, usage.PromptTokensDetails.CachedTokens)
+				} else {
+					assert.Equal(t, 30*time.Second, elapsed)
+					assert.Zero(t, usage.TotalTokens)
+				}
+			})
 		})
 	}
 }

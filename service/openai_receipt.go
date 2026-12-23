@@ -27,10 +27,48 @@ func receiptAliases(raw gjson.Result, a, b string, x, y int) (int, bool) {
 	return y, receiptCount(second, y)
 }
 
+// Older Gemini bridges emitted an empty Chat alias alongside populated
+// Responses details. Only trust that layout if Gemini's billing snapshot
+// independently proves the same read count and both token totals.
+func matchesLegacyGeminiCache(raw gjson.Result, u *dto.Usage, input, output int) bool {
+	details := u.InputTokensDetails
+	if u.PromptTokensDetails != (dto.InputTokenDetails{}) || details == nil ||
+		details.CachedTokens <= 0 || details.CacheWriteTokens != 0 || details.CachedCreationTokens != 0 {
+		return false
+	}
+	b := u.BillingUsage
+	if b == nil || b.Source != dto.BillingUsageSourceGeminiChat || b.Semantic != dto.BillingUsageSemanticGemini ||
+		b.Estimated || b.OpenAIUsage != nil || b.ClaudeUsage != nil {
+		return false
+	}
+	m := b.GeminiUsageMetadata
+	if m == nil || m.BillingUsage != nil || m.CachedContentTokenCount != details.CachedTokens || m.TotalTokenCount != input+output {
+		return false
+	}
+	// Use differences so two untrusted counters cannot overflow on addition.
+	if m.PromptTokenCount < 0 || m.PromptTokenCount > input || m.ToolUsePromptTokenCount != input-m.PromptTokenCount ||
+		m.CandidatesTokenCount < 0 || m.CandidatesTokenCount > output || m.ThoughtsTokenCount != output-m.CandidatesTokenCount {
+		return false
+	}
+	// The caller already checked every present alias. Require the actual
+	// Responses fields here, not just a Chat count or prompt_cache_hit_tokens.
+	if !raw.Get("input_tokens").Exists() || !raw.Get("output_tokens").Exists() ||
+		!raw.Get("total_tokens").Exists() || !raw.Get("input_tokens_details.cached_tokens").Exists() {
+		return false
+	}
+	meta := raw.Get("billing_usage.gemini_usage_metadata")
+	return receiptCount(meta.Get("cachedContentTokenCount"), m.CachedContentTokenCount) &&
+		receiptCount(meta.Get("totalTokenCount"), m.TotalTokenCount) &&
+		receiptCount(meta.Get("promptTokenCount"), m.PromptTokenCount) &&
+		receiptCount(meta.Get("toolUsePromptTokenCount"), m.ToolUsePromptTokenCount) &&
+		receiptCount(meta.Get("candidatesTokenCount"), m.CandidatesTokenCount) &&
+		receiptCount(meta.Get("thoughtsTokenCount"), m.ThoughtsTokenCount)
+}
+
 // NormalizeOpenAIReceipt is shared by Chat and Responses, including WS. Do
 // not synthesize missing output on failed responses. Some normal Responses
 // receipts prove an omitted zero output by a matching explicit total.
-func NormalizeOpenAIReceipt(raw gjson.Result, u *dto.Usage, allowZeroOutput bool) bool {
+func NormalizeOpenAIReceipt(raw gjson.Result, u *dto.Usage, completedResponses bool) bool {
 	if u == nil || !raw.IsObject() || strings.EqualFold(strings.TrimSpace(u.UsageSource), "estimated") || u.BillingUsage != nil && u.BillingUsage.Estimated {
 		return false
 	}
@@ -41,7 +79,7 @@ func NormalizeOpenAIReceipt(raw gjson.Result, u *dto.Usage, allowZeroOutput bool
 	output, ok := receiptAliases(raw, "output_tokens", "completion_tokens", u.OutputTokens, u.CompletionTokens)
 	total := raw.Get("total_tokens")
 	if !ok {
-		if !allowZeroOutput || raw.Get("output_tokens").Exists() || raw.Get("completion_tokens").Exists() || !receiptCount(total, input) || u.TotalTokens != input {
+		if !completedResponses || raw.Get("output_tokens").Exists() || raw.Get("completion_tokens").Exists() || !receiptCount(total, input) || u.TotalTokens != input {
 			return false
 		}
 		output = 0
@@ -82,7 +120,11 @@ func NormalizeOpenAIReceipt(raw gjson.Result, u *dto.Usage, allowZeroOutput bool
 		}
 		if v := d.Get("cached_tokens"); v.Exists() {
 			if !receiptCount(v, details.CachedTokens) {
-				return false
+				if !completedResponses || key != "prompt_tokens_details" || !receiptCount(v, 0) ||
+					!matchesLegacyGeminiCache(raw, u, input, output) {
+					return false
+				}
+				details = *u.InputTokensDetails
 			}
 			hasRead = true
 		}
@@ -100,7 +142,7 @@ func NormalizeOpenAIReceipt(raw gjson.Result, u *dto.Usage, allowZeroOutput bool
 	// contradictions instead of reporting one usage and charging for another.
 	if b := u.BillingUsage; b != nil && b.OpenAIUsage != nil {
 		snapshot := b.OpenAIUsage
-		if snapshot.BillingUsage != nil || !NormalizeOpenAIReceipt(raw.Get("billing_usage.openai_usage"), snapshot, allowZeroOutput) ||
+		if snapshot.BillingUsage != nil || !NormalizeOpenAIReceipt(raw.Get("billing_usage.openai_usage"), snapshot, completedResponses) ||
 			snapshot.PromptTokens != input || snapshot.CompletionTokens != output || snapshot.PromptTokensDetails.CachedTokens != details.CachedTokens ||
 			snapshot.PromptTokensDetails.CacheWriteTokens != details.CacheWriteTokens || snapshot.PromptTokensDetails.CachedCreationTokens != details.CachedCreationTokens {
 			return false

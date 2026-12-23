@@ -8,7 +8,78 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
+
+// Older Gemini → Chat → Responses bridges serialized the empty Chat detail
+// object even when both Responses and the original Gemini metadata report a hit.
+const legacyGeminiUsage = `{
+	"prompt_tokens":67,"input_tokens":67,"completion_tokens":36,"output_tokens":36,"total_tokens":103,
+	"prompt_tokens_details":{"cached_tokens":0,"text_tokens":0,"audio_tokens":0,"image_tokens":0},
+	"input_tokens_details":{"cached_tokens":50,"text_tokens":67,"audio_tokens":0,"image_tokens":0},
+	"billing_usage":{"source":"gemini_chat","semantic":"gemini","gemini_usage_metadata":{
+		"promptTokenCount":67,"toolUsePromptTokenCount":0,"candidatesTokenCount":36,
+		"thoughtsTokenCount":0,"totalTokenCount":103,"cachedContentTokenCount":50
+	}}
+}`
+
+func TestGeminiResponsesLegacyCacheRequiresCorroboration(t *testing.T) {
+	const meta = "billing_usage.gemini_usage_metadata."
+	for _, tc := range []struct {
+		path  string
+		value any
+	}{
+		{"prompt_tokens_details.cached_tokens", 49},
+		{"prompt_tokens_details.cached_tokens", nil},
+		{"prompt_tokens_details.text_tokens", 67},
+		{"input_tokens_details.cached_tokens", 68},
+		{"input_tokens_details.cache_write_tokens", 1},
+		{"prompt_cache_hit_tokens", 42},
+		{"billing_usage", nil},
+		{"billing_usage.source", "oai_responses"},
+		{"billing_usage.semantic", "openai"},
+		{"billing_usage.estimated", true},
+		{"billing_usage.claude_usage", map[string]int{"input_tokens": 67}},
+		{meta + "cachedContentTokenCount", 51},
+		{meta + "promptTokenCount", 66},
+		{meta + "toolUsePromptTokenCount", -1},
+		{meta + "candidatesTokenCount", 35},
+		{meta + "thoughtsTokenCount", 1},
+		{meta + "thoughtsTokenCount", nil},
+		{meta + "totalTokenCount", 102},
+		{"total_tokens", nil},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			raw, err := sjson.Set(legacyGeminiUsage, tc.path, tc.value)
+			require.NoError(t, err)
+			var usage dto.Usage
+			require.NoError(t, common.UnmarshalJsonStr(raw, &usage))
+			require.False(t, NormalizeOpenAIReceipt(gjson.Parse(raw), &usage, true))
+		})
+	}
+
+	// Tool prompts and thoughts are separate counters in the Gemini snapshot.
+	raw := `{"status":"completed","usage":` + legacyGeminiUsage + `}`
+	for key, n := range map[string]int{"promptTokenCount": 62, "toolUsePromptTokenCount": 5, "candidatesTokenCount": 15, "thoughtsTokenCount": 21} {
+		var err error
+		raw, err = sjson.Set(raw, "usage."+meta+key, n)
+		require.NoError(t, err)
+	}
+	var response dto.OpenAIResponsesResponse
+	require.NoError(t, common.UnmarshalJsonStr(raw, &response))
+	require.False(t, NormalizeOpenAIReceipt(gjson.Get(raw, "usage"), response.Usage, false))
+	require.False(t, ResponsesJSONPending(&response, []byte(raw)))
+	require.Equal(t, 50, response.Usage.PromptTokensDetails.CachedTokens)
+	require.Equal(t, 67, response.Usage.PromptTokensDetails.TextTokens)
+	require.False(t, response.Usage.CacheReadUnreported)
+	billed := effectiveBillingUsage(response.Usage)
+	assert.Equal(t, dto.BillingUsageSemanticGemini, billed.UsageSemantic)
+	assert.Equal(t, 67, billed.PromptTokens)
+	assert.Equal(t, 36, billed.CompletionTokens)
+	assert.Equal(t, 21, billed.CompletionTokenDetails.ReasoningTokens)
+	assert.Equal(t, 50, billed.PromptTokensDetails.CachedTokens)
+}
 
 func TestResponsesWebSocketFinalUsage(t *testing.T) {
 	for _, tc := range []struct {
@@ -17,6 +88,8 @@ func TestResponsesWebSocketFinalUsage(t *testing.T) {
 		input, output, cached int
 	}{
 		{"closed", "", true, 0, 0, 0},
+		{"Gemini cached", `{"type":"response.completed","response":{"id":"resp_a","status":"completed","usage":` + legacyGeminiUsage + `}}`, false, 67, 36, 50},
+		{"Gemini incomplete", `{"type":"response.incomplete","response":{"id":"resp_a","status":"incomplete","usage":` + legacyGeminiUsage + `}}`, true, 0, 0, 0},
 		{"failed without usage", `{"type":"response.failed","response":{"status":"failed"}}`, true, 0, 0, 0},
 		{"explicit zero", `{"type":"response.incomplete","response":{"status":"incomplete","usage":{"input_tokens":0,"output_tokens":0}}}`, false, 0, 0, 0},
 		{"missing output", `{"type":"response.failed","response":{"usage":{"input_tokens":9000}}}`, true, 0, 0, 0},
