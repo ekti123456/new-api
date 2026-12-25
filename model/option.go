@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -94,6 +95,7 @@ func InitOptionMap() {
 	common.OptionMap["SystemName"] = common.SystemName
 	common.OptionMap["Logo"] = common.Logo
 	common.OptionMap["ServerAddress"] = ""
+	common.OptionMap["ModelAPIAddress"] = ""
 	common.OptionMap["WorkerUrl"] = system_setting.WorkerUrl
 	common.OptionMap["WorkerValidKey"] = system_setting.WorkerValidKey
 	common.OptionMap["WorkerAllowHttpImageRequestEnabled"] = strconv.FormatBool(system_setting.WorkerAllowHttpImageRequestEnabled)
@@ -231,12 +233,18 @@ func LoadOptionsFromDatabase() error {
 	if err != nil {
 		return err
 	}
+	addresses := make(map[string]string, 2)
 	for _, option := range options {
+		if option.Key == "ServerAddress" || option.Key == "ModelAPIAddress" {
+			addresses[option.Key] = option.Value
+			continue
+		}
 		err := updateOptionMap(option.Key, option.Value)
 		if err != nil {
 			common.SysLog("failed to update option map: " + err.Error())
 		}
 	}
+	applyPublicAddresses(addresses)
 	return nil
 }
 
@@ -303,7 +311,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == wsmanager.ResponsesOption || ipRateLimitSwitches[key] != nil {
+	if key == "ServerAddress" || key == "ModelAPIAddress" || key == wsmanager.ResponsesOption || ipRateLimitSwitches[key] != nil {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if err := validateOptionValue(key, value); err != nil {
@@ -333,6 +341,20 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
+	_, hasSite := values["ServerAddress"]
+	_, hasModels := values["ModelAPIAddress"]
+	if hasSite || hasModels {
+		values = maps.Clone(values)
+		for _, key := range []string{"ServerAddress", "ModelAPIAddress"} {
+			if value, ok := values[key]; ok {
+				normalized, err := normalizePublicAddress(key, value)
+				if err != nil {
+					return err
+				}
+				values[key] = normalized
+			}
+		}
+	}
 	for key, value := range values {
 		if err := validateOptionValue(key, value); err != nil {
 			return err
@@ -353,6 +375,11 @@ func UpdateOptionsBulk(values map[string]string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if hasSite || hasModels {
+		applyPublicAddresses(values)
+		delete(values, "ServerAddress")
+		delete(values, "ModelAPIAddress")
 	}
 	for k, v := range values {
 		if err := updateOptionMap(k, v); err != nil {
@@ -544,8 +571,6 @@ func updateOptionMap(key string, value string) (err error) {
 		common.ZeaburEmailFrom = value
 	case "ZeaburEmailToken":
 		common.ZeaburEmailToken = value
-	case "ServerAddress":
-		system_setting.ServerAddress = value
 	case "WorkerUrl":
 		system_setting.WorkerUrl = value
 	case "WorkerValidKey":

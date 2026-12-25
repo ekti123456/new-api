@@ -26,9 +26,10 @@ import { Button } from '@/components/ui/button'
 import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { useStatus } from '@/hooks/use-status'
 import { getUserModels } from '@/lib/api'
 
-import { buildCCSwitchURL } from '../../lib/cc-switch'
+import { buildCCSwitchURL, resolveCCSwitchAddresses } from '../../lib/cc-switch'
 
 const APP_CONFIGS = {
   claude: {
@@ -58,21 +59,6 @@ const APP_CONFIGS = {
 
 type AppType = keyof typeof APP_CONFIGS
 
-function getServerAddress(): string {
-  try {
-    const raw = localStorage.getItem('status')
-    if (raw) {
-      const status = JSON.parse(raw)
-      if (typeof status?.server_address === 'string') {
-        return status.server_address
-      }
-    }
-  } catch {
-    /* empty */
-  }
-  return window.location.origin
-}
-
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -81,6 +67,7 @@ interface Props {
 
 export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const [app, setApp] = useState<AppType>('claude')
   const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
   const [models, setModels] = useState<Record<string, string>>({})
@@ -109,6 +96,7 @@ export function CCSwitchDialog(props: Props) {
   }, [props.open])
 
   const currentConfig = APP_CONFIGS[app]
+  const { endpoint, homepage } = resolveCCSwitchAddresses(app, status)
 
   const handleAppChange = (val: string) => {
     const appVal = val as AppType
@@ -125,14 +113,7 @@ export function CCSwitchDialog(props: Props) {
     const key = props.tokenKey.startsWith('sk-')
       ? props.tokenKey
       : `sk-${props.tokenKey}`
-    const url = buildCCSwitchURL(
-      app,
-      name,
-      models,
-      key,
-      getServerAddress(),
-      window.location.origin
-    )
+    const url = buildCCSwitchURL(app, name, models, key, status)
     window.open(url, '_blank')
     props.onOpenChange(false)
   }
@@ -179,6 +160,17 @@ export function CCSwitchDialog(props: Props) {
             ))}
           </RadioGroup>
         </div>
+
+        <dl className='bg-muted/40 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border px-3 py-2 text-sm'>
+          <dt className='text-muted-foreground'>{t('Base URL')}</dt>
+          <dd className='font-mono [overflow-wrap:anywhere] select-all'>
+            {endpoint}
+          </dd>
+          <dt className='text-muted-foreground'>{t('Main site URL')}</dt>
+          <dd className='font-mono [overflow-wrap:anywhere] select-all'>
+            {homepage}
+          </dd>
+        </dl>
 
         <div className='space-y-2'>
           <Label>{t('Name')}</Label>

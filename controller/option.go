@@ -131,6 +131,22 @@ func UpdateOption(c *gin.Context) {
 		})
 		return
 	}
+	// Keep the existing root-only option endpoint, with a narrowly scoped
+	// atomic update when the site and model URLs change in the same form.
+	if option.Key == "PublicAddresses" {
+		pair, _ := option.Value.(map[string]any)
+		site, hasSite := pair["ServerAddress"].(string)
+		models, hasModels := pair["ModelAPIAddress"].(string)
+		if len(pair) != 2 || !hasSite || !hasModels {
+			common.ApiErrorMsg(c, "Invalid public addresses")
+			return
+		}
+		err = model.UpdateOptionsBulk(map[string]string{
+			"ServerAddress": site, "ModelAPIAddress": models,
+		})
+		finishOptionUpdate(c, option.Key, err)
+		return
+	}
 	switch option.Value.(type) {
 	case bool:
 		option.Value = common.Interface2String(option.Value.(bool))
@@ -478,14 +494,17 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 	}
-	err = model.UpdateOption(option.Key, option.Value.(string))
+	finishOptionUpdate(c, option.Key, model.UpdateOption(option.Key, option.Value.(string)))
+}
+
+func finishOptionUpdate(c *gin.Context, key string, err error) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	// 出于安全考虑只记录被修改的配置项名称，不记录配置值（可能含密钥等敏感信息）。
 	recordManageAudit(c, "option.update", map[string]interface{}{
-		"key": option.Key,
+		"key": key,
 	})
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

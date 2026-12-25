@@ -160,3 +160,28 @@ test('local deployments preserve an explicitly configured loopback server', () =
   assert.equal(url.searchParams.get('homepage'), 'http://localhost:3000')
   assert.equal(url.searchParams.get('endpoint'), 'http://localhost:3000/v1')
 })
+
+for (const app of ['codex', 'claude', 'gemini']) {
+  test(`${app} imports a separate model endpoint and site homepage`, () => {
+    const { searchParams } = new URL(
+      buildCCSwitchURL(
+        app,
+        'Custom',
+        { model: 'example' },
+        'sk-test',
+        {
+          model_api_address: 'https://models.example.org/proxy/v1/',
+          server_address: 'https://site.example.org/',
+        },
+        'https://old.example.org'
+      )
+    )
+    assert.equal(searchParams.get('homepage'), 'https://site.example.org')
+    assert.equal(
+      searchParams.get('endpoint'),
+      app === 'codex'
+        ? 'https://models.example.org/proxy/v1'
+        : 'https://models.example.org/proxy'
+    )
+  })
+}

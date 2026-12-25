@@ -25,6 +25,11 @@ import type { UpdateOptionRequest } from '../types'
 
 // Configuration keys that require status refresh
 const STATUS_RELATED_KEYS = new Set([
+  'ServerAddress',
+  'ModelAPIAddress',
+  'PublicAddresses',
+  'console_setting.api_info',
+  'console_setting.api_info_enabled',
   'HeaderNavModules',
   'SidebarModulesAdmin',
   'Notice',
@@ -44,7 +49,7 @@ export function useUpdateOption() {
 
   return useMutation({
     mutationFn: (request: UpdateOptionRequest) => updateSystemOption(request),
-    onSuccess: (data, variables) => {
+    onSuccess: async (data, variables) => {
       if (data.success) {
         // Always refresh system-options
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
@@ -55,12 +60,12 @@ export function useUpdateOption() {
 
         // If updating frontend-display-related config, also refresh status
         if (STATUS_RELATED_KEYS.has(variables.key)) {
-          queryClient.invalidateQueries({ queryKey: ['status'] })
           try {
             window.localStorage.removeItem('status')
           } catch {
-            /* empty */
+            /* The query cache still works without localStorage. */
           }
+          await queryClient.invalidateQueries({ queryKey: ['status'] })
         }
 
         toast.success(i18next.t('Setting updated successfully'))

@@ -58,19 +58,6 @@ import { API_KEY_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import { apiKeySchema } from '../types'
 import { useApiKeys } from './api-keys-provider'
 
-function getServerAddress(): string {
-  try {
-    const raw = localStorage.getItem('status')
-    if (raw) {
-      const status = JSON.parse(raw)
-      if (status.server_address) return status.server_address as string
-    }
-  } catch {
-    /* empty */
-  }
-  return window.location.origin
-}
-
 type DataTableRowActionsProps<TData> = {
   row: Row<TData>
 }
@@ -95,7 +82,8 @@ export function DataTableRowActions<TData>({
   const resolvedRealKey = resolvedKeys[apiKey.id]
   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
 
-  const hasChatPresets = chatPresets.length > 0
+  // The row already has its own CC Switch action for the selected key.
+  const chatLinks = chatPresets.filter((preset) => preset.type !== 'cc-switch')
   const toggleLabel = isEnabled ? t('Disable') : t('Enable')
 
   const handleMenuOpenChange = useCallback(
@@ -255,10 +243,7 @@ export function DataTableRowActions<TData>({
           onClick={async () => {
             const realKey = getCachedRealKey()
             if (!realKey) return
-            const connStr = encodeChannelConnectionInfo(
-              realKey,
-              getServerAddress()
-            )
+            const connStr = encodeChannelConnectionInfo(realKey, serverAddress)
             const ok = await copyToClipboard(connStr)
             if (ok) toast.success(t('Copied'))
           }}
@@ -283,11 +268,11 @@ export function DataTableRowActions<TData>({
             <ArrowRightLeft size={16} />
           </DropdownMenuShortcut>
         </DropdownMenuItem>
-        {hasChatPresets && (
+        {chatLinks.length > 0 && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>{t('Chat')}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
-              {chatPresets.map((preset) => (
+              {chatLinks.map((preset) => (
                 <DropdownMenuItem
                   key={preset.id}
                   onClick={() => handleOpenChatPreset(preset)}

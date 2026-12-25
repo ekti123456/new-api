@@ -23,7 +23,10 @@ For commercial licensing, please contact support@quantumnous.com
 /**
  * Generate affiliate registration link
  */
-export function generateAffiliateLink(affCode: string): string {
-  if (typeof window === 'undefined') return ''
-  return `${window.location.origin}/sign-up?aff=${affCode}`
+export function generateAffiliateLink(
+  affCode: string,
+  siteUrl: string
+): string {
+  if (!affCode || !siteUrl) return ''
+  return `${siteUrl}/sign-up?aff=${encodeURIComponent(affCode)}`
 }

@@ -29,10 +29,12 @@ export type SystemOptionsResponse = {
   data: SystemOption[]
 }
 
-export type UpdateOptionRequest = {
-  key: string
-  value: string | boolean | number
-}
+export type UpdateOptionRequest =
+  | { key: string; value: string | boolean | number }
+  | {
+      key: 'PublicAddresses'
+      value: Pick<SiteSettings, 'ServerAddress' | 'ModelAPIAddress'>
+    }
 
 export type UpdateOptionResponse = {
   success: boolean
@@ -114,6 +116,7 @@ export type SiteSettings = {
   About: string
   HomePageContent: string
   ServerAddress: string
+  ModelAPIAddress: string
   'legal.user_agreement': string
   'legal.privacy_policy': string
   HeaderNavModules: string

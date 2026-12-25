@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useLocation } from '@tanstack/react-router'
 import { ExternalLink, Loader2, ChevronRight } from 'lucide-react'
-import { useMemo, useCallback, useRef, useState } from 'react'
+import { lazy, Suspense, useMemo, useCallback, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -51,6 +51,12 @@ import {
 
 import { normalizeHref } from '../lib/url-utils'
 import type { NavChatPresets } from '../types'
+
+const CCSwitchDialog = lazy(async () => {
+  const { CCSwitchDialog } =
+    await import('@/features/keys/components/dialogs/cc-switch-dialog')
+  return { default: CCSwitchDialog }
+})
 
 /**
  * Sub-menu item for a single chat preset
@@ -161,6 +167,7 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
   const href = useLocation({ select: (location) => location.href })
   const [loadingPresetId, setLoadingPresetId] = useState<string | null>(null)
   const loadingPresetIdRef = useRef<string | null>(null)
+  const [ccSwitchKey, setCCSwitchKey] = useState('')
 
   const visiblePresets = useMemo(
     () => chatPresets.filter((preset) => preset.type !== 'fluent'),
@@ -171,7 +178,8 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
     async (preset: ChatPreset) => {
       if (preset.type === 'web') return
 
-      const needsKey = chatLinkRequiresApiKey(preset.url)
+      const needsKey =
+        preset.type === 'cc-switch' || chatLinkRequiresApiKey(preset.url)
       let activeKey: string | undefined
 
       if (needsKey && loadingPresetIdRef.current) {
@@ -197,6 +205,11 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
           loadingPresetIdRef.current = null
           setLoadingPresetId(null)
         }
+      }
+
+      if (preset.type === 'cc-switch' && activeKey) {
+        setCCSwitchKey(activeKey)
+        return
       }
 
       const url = resolveChatUrl({
@@ -225,6 +238,18 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
     return null
   }
 
+  const importDialog = ccSwitchKey && (
+    <Suspense fallback={null}>
+      <CCSwitchDialog
+        open
+        tokenKey={ccSwitchKey}
+        onOpenChange={(open) => {
+          if (!open) setCCSwitchKey('')
+        }}
+      />
+    </Suspense>
+  )
+
   // Collapsed state on non-mobile - render dropdown menu
   if (state === 'collapsed' && !isMobile) {
     return (
@@ -248,6 +273,7 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
+        {importDialog}
       </SidebarMenuItem>
     )
   }
@@ -281,6 +307,7 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
           ))}
         </SidebarMenuSub>
       </CollapsibleContent>
+      {importDialog}
     </Collapsible>
   )
 }

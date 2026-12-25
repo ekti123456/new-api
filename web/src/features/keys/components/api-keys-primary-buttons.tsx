@@ -21,16 +21,23 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 
+import { ApiAddresses } from './api-addresses'
 import { useApiKeys } from './api-keys-provider'
 
 export function ApiKeysPrimaryButtons() {
   const { t } = useTranslation()
   const { setOpen } = useApiKeys()
   return (
-    <div className='flex gap-2'>
-      <Button size='sm' onClick={() => setOpen('create')}>
-        <Plus className='h-4 w-4' />
-        {t('Create API Key')}
+    <div className='flex items-center gap-2'>
+      <ApiAddresses />
+      <Button
+        size='sm'
+        onClick={() => setOpen('create')}
+        aria-label={t('Create API Key')}
+        className='@max-xl/content:size-7 @max-xl/content:p-0'
+      >
+        <Plus aria-hidden='true' />
+        <span className='hidden @xl/content:inline'>{t('Create API Key')}</span>
       </Button>
     </div>
   )

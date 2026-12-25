@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { normalizePublicAddress } from '@/lib/public-addresses'
 
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
 import { FormNavigationGuard } from '../components/form-navigation-guard'
@@ -44,10 +45,12 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useUpdateOption } from '../hooks/use-update-option'
+import type { UpdateOptionRequest } from '../types'
 
 const _systemInfoSchema = z.object({
   SystemName: z.string().min(1),
-  ServerAddress: z.string().optional(),
+  ServerAddress: z.string(),
+  ModelAPIAddress: z.string(),
   Logo: z.string().url().optional().or(z.literal('')),
   Footer: z.string().optional(),
   About: z.string().optional(),
@@ -76,6 +79,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
   const normalizedDefaults: SystemInfoFormValues = {
     SystemName: normalizeValue(defaultValues.SystemName),
     ServerAddress: normalizeValue(defaultValues.ServerAddress),
+    ModelAPIAddress: normalizeValue(defaultValues.ModelAPIAddress),
     Logo: normalizeValue(defaultValues.Logo),
     Footer: normalizeValue(defaultValues.Footer),
     About: normalizeValue(defaultValues.About),
@@ -86,19 +90,20 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
     },
   }
 
-  const systemInfoSchemaWithI18n = z.object({
+  const addressSchema = (kind: 'site' | 'model') =>
+    z.string().transform((value, ctx) => {
+      const address = normalizePublicAddress(value, kind)
+      if (address !== null) return address
+      ctx.addIssue({ code: 'custom', message: t('Enter an HTTP(S) base URL') })
+      return z.NEVER
+    })
+
+  const systemInfoSchemaWithI18n = _systemInfoSchema.extend({
     SystemName: z.string().min(1, {
       error: () => t('System name is required'),
     }),
-    ServerAddress: z.string().optional(),
-    Logo: z.string().url().optional().or(z.literal('')),
-    Footer: z.string().optional(),
-    About: z.string().optional(),
-    HomePageContent: z.string().optional(),
-    legal: z.object({
-      user_agreement: z.string().optional(),
-      privacy_policy: z.string().optional(),
-    }),
+    ServerAddress: addressSchema('site'),
+    ModelAPIAddress: addressSchema('model'),
   })
 
   const { form, handleSubmit, handleReset, isDirty, isSubmitting } =
@@ -110,15 +115,27 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
       >,
       defaultValues: normalizedDefaults,
       onSubmit: async (_data, changedFields) => {
-        for (const [key, value] of Object.entries(changedFields)) {
-          let v = normalizeValue(value)
-          if (key === 'ServerAddress') {
-            v = v.replace(/\/+$/, '')
-          }
-          await updateOption.mutateAsync({
-            key,
-            value: v,
+        const { ServerAddress, ModelAPIAddress, ...otherFields } = changedFields
+        const updates: UpdateOptionRequest[] = []
+        const hasPair =
+          typeof ServerAddress === 'string' &&
+          typeof ModelAPIAddress === 'string'
+        if (hasPair) {
+          updates.push({
+            key: 'PublicAddresses',
+            value: { ServerAddress, ModelAPIAddress },
           })
+        }
+        for (const [key, value] of Object.entries(
+          hasPair ? otherFields : changedFields
+        )) {
+          updates.push({ key, value: normalizeValue(value) })
+        }
+        for (const update of updates) {
+          const result = await updateOption
+            .mutateAsync(update)
+            .catch(() => null)
+          if (!result?.success) return false
         }
       },
     })
@@ -140,6 +157,44 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
             <SettingsFormGrid>
               <FormField
                 control={form.control}
+                name='ServerAddress'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Main site URL')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        inputMode='url'
+                        spellCheck={false}
+                        placeholder='https://example.com'
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='ModelAPIAddress'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Model API URL')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        inputMode='url'
+                        spellCheck={false}
+                        placeholder='https://api.example.com'
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
                 name='SystemName'
                 render={({ field }) => (
                   <FormItem>
@@ -149,25 +204,6 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                     </FormControl>
                     <FormDescription>
                       {t('The name displayed across the application')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='ServerAddress'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Server Address')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder='https://yourdomain.com' {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'The public URL of your server, used for OAuth callbacks, webhooks, and other external integrations'
-                      )}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>

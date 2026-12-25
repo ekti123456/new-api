@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Main site URL": "メインサイト URL",
+    "Model API URL": "モデル API URL",
+    "Enter an HTTP(S) base URL": "HTTP(S) のベース URL を入力してください",
+    "Other addresses": "他のアドレス",
     "Subagent task not executed": "サブエージェントのタスクは未実行です",
     "Downstream disconnected": "下流の接続が切断されました",
     "Upstream failed": "上流でエラーが発生しました",

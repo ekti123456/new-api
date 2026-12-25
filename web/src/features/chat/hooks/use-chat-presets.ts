@@ -20,6 +20,7 @@ import { useMemo } from 'react'
 
 import type { SystemStatus } from '@/features/auth/types'
 import { useStatus } from '@/hooks/use-status'
+import { resolvePublicAddresses } from '@/lib/public-addresses'
 
 import {
   type ChatPreset,
@@ -27,41 +28,11 @@ import {
   type RawChatConfig,
 } from '../lib/chat-links'
 
-function getStoredStatusChats(): RawChatConfig {
-  if (typeof window === 'undefined') return undefined
-  try {
-    const raw = window.localStorage.getItem('status')
-    if (!raw) return undefined
-    const parsed = JSON.parse(raw)
-    return parsed?.chats ?? parsed?.Chats
-  } catch {
-    return undefined
-  }
-}
-
-function extractServerAddress(status: SystemStatus | null) {
-  const fromStatus =
-    (status?.server_address as string | undefined) ??
-    (status?.serverAddress as string | undefined) ??
-    status?.data?.server_address ??
-    (status?.data as Record<string, unknown> | undefined)?.serverAddress
-
-  if (fromStatus && typeof fromStatus === 'string') {
-    return fromStatus
-  }
-
-  if (typeof window !== 'undefined') {
-    return window.location.origin
-  }
-
-  return ''
-}
-
 function extractChats(status: SystemStatus | null): RawChatConfig {
   const raw =
     status?.Chats ?? status?.chats ?? status?.data?.Chats ?? status?.data?.chats
 
-  return (raw as RawChatConfig) ?? getStoredStatusChats()
+  return raw as RawChatConfig
 }
 
 export function useChatPresets(): {
@@ -70,7 +41,7 @@ export function useChatPresets(): {
 } {
   const { status } = useStatus()
 
-  const serverAddress = useMemo(() => extractServerAddress(status), [status])
+  const { modelUrl } = resolvePublicAddresses(status)
 
   const chatPresets = useMemo(() => {
     const raw = extractChats(status)
@@ -79,6 +50,6 @@ export function useChatPresets(): {
 
   return {
     chatPresets,
-    serverAddress,
+    serverAddress: modelUrl,
   }
 }

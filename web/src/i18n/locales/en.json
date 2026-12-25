@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Main site URL": "Main site URL",
+    "Model API URL": "Model API URL",
+    "Enter an HTTP(S) base URL": "Enter an HTTP(S) base URL",
+    "Other addresses": "Other addresses",
     "Subagent task not executed": "Subagent task not executed",
     "Downstream disconnected": "Downstream disconnected",
     "Upstream failed": "Upstream failed",

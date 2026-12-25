@@ -39,6 +39,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useStatus } from '@/hooks/use-status'
+import { resolvePublicAddresses } from '@/lib/public-addresses'
 
 import {
   buildRateLimits,
@@ -106,7 +107,7 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
 
   if (lang === 'curl') {
     return [
-      `curl ${url} \\`,
+      `curl '${url}' \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
       `  -d '${bodyJson.replaceAll('\n', '\n     ')}'`,
@@ -173,7 +174,7 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
       2
     )
     return [
-      `curl ${url} \\`,
+      `curl '${url}' \\`,
       `  -H "x-api-key: $${ctx.apiKeyEnv}" \\`,
       `  -H "anthropic-version: 2023-06-01" \\`,
       `  -H "Content-Type: application/json" \\`,
@@ -237,7 +238,7 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
 }
 
 function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
-  const url = `${ctx.baseUrl}${ctx.endpointPath}?key=$${ctx.apiKeyEnv}`
+  const url = `${ctx.baseUrl}${ctx.endpointPath}`
   const userMessage = 'Explain quantum entanglement in one paragraph.'
 
   if (lang === 'curl') {
@@ -248,37 +249,32 @@ function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
     )
     return [
       `curl '${url}' \\`,
+      `  -H "x-goog-api-key: $${ctx.apiKeyEnv}" \\`,
       `  -H 'Content-Type: application/json' \\`,
       `  -d '${body.replaceAll('\n', '\n     ')}'`,
     ].join('\n')
   }
   if (lang === 'python') {
     return [
-      'import google.generativeai as genai',
+      'import os',
+      'import requests',
       '',
-      `genai.configure(api_key="<YOUR_API_KEY>")`,
-      '',
-      `model = genai.GenerativeModel("${ctx.modelName}")`,
-      `response = model.generate_content("${userMessage}")`,
-      '',
-      `print(response.text)`,
-    ].join('\n')
-  }
-  if (lang === 'typescript') {
-    return [
-      `import { GoogleGenerativeAI } from '@google/generative-ai'`,
-      '',
-      `const genAI = new GoogleGenerativeAI(process.env.${ctx.apiKeyEnv}!)`,
-      `const model = genAI.getGenerativeModel({ model: '${ctx.modelName}' })`,
-      '',
-      `const result = await model.generateContent('${userMessage}')`,
-      `console.log(result.response.text())`,
+      'response = requests.post(',
+      `    "${url}",`,
+      `    headers={"x-goog-api-key": os.environ["${ctx.apiKeyEnv}"]},`,
+      `    json={"contents": [{"parts": [{"text": "${userMessage}"}]}]},`,
+      '    timeout=60,',
+      ')',
+      'response.raise_for_status()',
+      'print(response.json()["candidates"][0]["content"]["parts"][0]["text"])',
     ].join('\n')
   }
   return [
+    `const apiKey = process.env.${ctx.apiKeyEnv}`,
+    `if (!apiKey) throw new Error('Missing ${ctx.apiKeyEnv}')`,
     `const response = await fetch('${url}', {`,
     `  method: 'POST',`,
-    `  headers: { 'Content-Type': 'application/json' },`,
+    `  headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },`,
     `  body: JSON.stringify({`,
     `    contents: [{ parts: [{ text: '${userMessage}' }] }],`,
     `  }),`,
@@ -296,7 +292,7 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
   if (lang === 'curl') {
     const body = JSON.stringify({ model: ctx.modelName, input: text }, null, 2)
     return [
-      `curl ${url} \\`,
+      `curl '${url}' \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
       `  -d '${body.replaceAll('\n', '\n     ')}'`,
@@ -362,7 +358,7 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
       2
     )
     return [
-      `curl ${url} \\`,
+      `curl '${url}' \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
       `  -d '${body.replaceAll('\n', '\n     ')}'`,
@@ -448,18 +444,7 @@ function CodeSamplesSection(props: {
   const { t } = useTranslation()
   const { status } = useStatus()
 
-  const baseUrl = useMemo(() => {
-    const candidate =
-      (status as Record<string, unknown> | null)?.server_address ??
-      (status as Record<string, unknown> | null)?.serverAddress ??
-      (status?.data as Record<string, unknown> | undefined)?.server_address ??
-      (status?.data as Record<string, unknown> | undefined)?.serverAddress
-    if (candidate && typeof candidate === 'string') {
-      return candidate.replace(/\/$/, '')
-    }
-    if (typeof window !== 'undefined') return window.location.origin
-    return 'https://api.example.com'
-  }, [status])
+  const { modelUrl: baseUrl } = resolvePublicAddresses(status)
 
   const endpoints = useMemo(() => {
     const types = props.model.supported_endpoint_types || []
@@ -538,13 +523,15 @@ function CodeSamplesSection(props: {
         </CodeBlock>
       </div>
 
-      <p className='text-muted-foreground mt-2 text-xs'>
-        {t('Replace')}{' '}
-        <code className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'>
-          {'<YOUR_API_KEY>'}
-        </code>{' '}
-        {t('with the API key from your token settings.')}
-      </p>
+      {code.includes('<YOUR_API_KEY>') && (
+        <p className='text-muted-foreground mt-2 text-xs'>
+          {t('Replace')}{' '}
+          <code className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'>
+            {'<YOUR_API_KEY>'}
+          </code>{' '}
+          {t('with the API key from your token settings.')}
+        </p>
+      )}
     </section>
   )
 }

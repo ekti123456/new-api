@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Main site URL": "URL du site principal",
+    "Model API URL": "URL de l’API des modèles",
+    "Enter an HTTP(S) base URL": "Saisissez une URL HTTP(S) de base",
+    "Other addresses": "Autres adresses",
     "Subagent task not executed": "Tâche du sous-agent non exécutée",
     "Downstream disconnected": "Connexion aval interrompue",
     "Upstream failed": "Échec en amont",

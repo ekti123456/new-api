@@ -21,7 +21,9 @@ import { useState, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { useStatus } from '@/hooks/use-status'
 import { getSelf } from '@/lib/api'
+import { resolvePublicAddresses } from '@/lib/public-addresses'
 
 import { getReferralSummary, transferAffiliateQuota } from '../api'
 import { generateAffiliateLink } from '../lib'
@@ -33,7 +35,9 @@ import type { ReferralSummary } from '../types'
 
 export function useAffiliate() {
   const [affiliateCode, setAffiliateCode] = useState<string>('')
-  const [affiliateLink, setAffiliateLink] = useState<string>('')
+  const { status } = useStatus()
+  const { siteUrl } = resolvePublicAddresses(status)
+  const affiliateLink = generateAffiliateLink(affiliateCode, siteUrl)
   const [summary, setSummary] = useState<ReferralSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [transferring, setTransferring] = useState(false)
@@ -48,8 +52,6 @@ export function useAffiliate() {
       if (response.success && response.data) {
         setSummary(response.data)
         setAffiliateCode(response.data.aff_code)
-        const link = generateAffiliateLink(response.data.aff_code)
-        setAffiliateLink(link)
       }
     } catch (error) {
       // eslint-disable-next-line no-console

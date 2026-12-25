@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Main site URL": "主站 URL",
+    "Model API URL": "模型 API URL",
+    "Enter an HTTP(S) base URL": "請輸入 HTTP(S) 根網址",
+    "Other addresses": "其他位址",
     "Subagent task not executed": "子智慧體任務未執行",
     "Downstream disconnected": "下游已中斷",
     "Upstream failed": "上游傳回失敗",

@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Main site URL": "URL основного сайта",
+    "Model API URL": "URL API моделей",
+    "Enter an HTTP(S) base URL": "Введите базовый URL HTTP(S)",
+    "Other addresses": "Другие адреса",
     "Subagent task not executed": "Задача субагента не выполнена",
     "Downstream disconnected": "Соединение с клиентом прервано",
     "Upstream failed": "Ошибка вышестоящего сервиса",

@@ -48,6 +48,18 @@ function RootComponent() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
+  useEffect(() => {
+    // Saving a status-related option in another tab removes its cached status.
+    // Ignore normal cache writes so a refetch cannot start a cross-tab loop.
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'status' && event.newValue === null) {
+        void queryClient.invalidateQueries({ queryKey: ['status'] })
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [queryClient])
+
   // Load system configuration (logo, system name, etc.) from backend
   useSystemConfig({ autoLoad: true })
 
