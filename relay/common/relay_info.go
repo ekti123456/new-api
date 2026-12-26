@@ -220,6 +220,8 @@ type RelayInfo struct {
 	FinalRequestRelayFormat types.RelayFormat
 
 	StreamStatus *StreamStatus
+	// Request-scoped, unlike StreamStatus which is replaced on each attempt.
+	httpStream *httpStreamObservation
 
 	// convOptions caches the converter settings snapshot (see ConvOptions).
 	convOptions *convmeta.Options

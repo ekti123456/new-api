@@ -29,9 +29,10 @@ type StreamErrorEntry struct {
 }
 
 type StreamStatus struct {
-	EndReason StreamEndReason
-	EndError  error
-	delivery  StreamDeliveryStatus
+	EndReason  StreamEndReason
+	EndError   error
+	delivery   StreamDeliveryStatus
+	httpStream *httpStreamObservation
 
 	mu         sync.Mutex
 	Errors     []StreamErrorEntry
@@ -39,19 +40,45 @@ type StreamStatus struct {
 }
 
 type StreamDeliveryStatus struct {
-	TerminalEvent      string `json:"terminal_event,omitempty"`
-	ResponseStatus     string `json:"response_status,omitempty"`
-	IncompleteReason   string `json:"incomplete_reason,omitempty"`
-	TerminalReceivedAt int64  `json:"terminal_received_at_unix_ms,omitempty"`
-	TerminalFlushedAt  int64  `json:"terminal_flushed_at_unix_ms,omitempty"`
-	ClientCanceledAt   int64  `json:"client_canceled_at_unix_ms,omitempty"`
-	TerminalWrite      string `json:"terminal_write,omitempty"`
-	UsageSource        string `json:"usage_source,omitempty"`
-	UsageAfterCancel   bool   `json:"usage_after_cancel,omitempty"`
+	TerminalEvent          string `json:"terminal_event,omitempty"`
+	ResponseStatus         string `json:"response_status,omitempty"`
+	IncompleteReason       string `json:"incomplete_reason,omitempty"`
+	TerminalReceivedAt     int64  `json:"terminal_received_at_unix_ms,omitempty"`
+	TerminalFlushedAt      int64  `json:"terminal_flushed_at_unix_ms,omitempty"`
+	ClientCanceledAt       int64  `json:"client_canceled_at_unix_ms,omitempty"`
+	UsageDrainStartedAt    int64  `json:"usage_drain_started_at_unix_ms,omitempty"`
+	DownstreamBytes        *int64 `json:"downstream_bytes,omitempty"`
+	FirstDownstreamWriteAt int64  `json:"first_downstream_write_at_unix_ms,omitempty"`
+	TerminalWrite          string `json:"terminal_write,omitempty"`
+	UsageSource            string `json:"usage_source,omitempty"`
+	UsageAfterCancel       bool   `json:"usage_after_cancel,omitempty"`
 }
 
 func NewStreamStatus() *StreamStatus {
 	return &StreamStatus{}
+}
+
+// Only attach a timestamp when the relay has actually classified a disconnect.
+// Normal net/http request cleanup must not turn a delivered stream into a failure.
+func (s *StreamStatus) recordDisconnectLocked() {
+	if s.delivery.ClientCanceledAt == 0 {
+		s.delivery.ClientCanceledAt = time.Now().UnixMilli()
+	}
+	if s.httpStream != nil {
+		if at := s.httpStream.canceledAt.Load(); at > 0 && at < s.delivery.ClientCanceledAt {
+			s.delivery.ClientCanceledAt = at
+		}
+	}
+}
+
+// A receipt may be read by the worker before the main loop starts its timer.
+// Preserve the first transition to usage-only reading on either path.
+func (s *StreamStatus) BeginUsageDrain() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.delivery.UsageDrainStartedAt == 0 {
+		s.delivery.UsageDrainStartedAt = time.Now().UnixMilli()
+	}
 }
 
 func (s *StreamStatus) SetEndReason(reason StreamEndReason, err error) {
@@ -60,8 +87,8 @@ func (s *StreamStatus) SetEndReason(reason StreamEndReason, err error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if reason == StreamEndReasonClientGone && s.delivery.ClientCanceledAt == 0 {
-		s.delivery.ClientCanceledAt = time.Now().UnixMilli()
+	if reason == StreamEndReasonClientGone {
+		s.recordDisconnectLocked()
 	}
 	terminalFlushed := s.delivery.TerminalEvent != "" && s.delivery.TerminalWrite == "flushed"
 	if s.EndReason == StreamEndReasonNone || (reason == StreamEndReasonDone && s.EndReason == StreamEndReasonClientGone && terminalFlushed) {
@@ -76,9 +103,7 @@ func (s *StreamStatus) SetEndReason(reason StreamEndReason, err error) {
 func (s *StreamStatus) FinishHTTPDisconnect(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.delivery.ClientCanceledAt == 0 {
-		s.delivery.ClientCanceledAt = time.Now().UnixMilli()
-	}
+	s.recordDisconnectLocked()
 	if s.delivery.TerminalWrite == "flushed" {
 		return
 	}
@@ -153,7 +178,13 @@ func (status *StreamStatus) DeliverySnapshot() StreamDeliveryStatus {
 	}
 	status.mu.Lock()
 	defer status.mu.Unlock()
-	return status.delivery
+	delivery := status.delivery
+	if o := status.httpStream; o != nil {
+		n := o.written.Load()
+		delivery.DownstreamBytes = &n
+		delivery.FirstDownstreamWriteAt = o.firstWriteAt.Load()
+	}
+	return delivery
 }
 
 func (s *StreamStatus) RecordError(msg string) {

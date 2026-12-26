@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Local bytes written": "Local bytes written",
+    "First local write (Unix ms)": "First local write (Unix ms)",
+    "Disconnect to usage collection": "Disconnect to usage collection",
     "Main site URL": "Main site URL",
     "Model API URL": "Model API URL",
     "Enter an HTTP(S) base URL": "Enter an HTTP(S) base URL",

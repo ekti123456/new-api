@@ -263,6 +263,9 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		created = time.Now().Unix()
 	}
 	if info != nil {
+		// The JSON fallback bypasses scanStream. Attach the request clock
+		// before the first write so an early disconnect is visible as well.
+		info.BeginHTTPStreamAttempt()
 		info.SetFirstResponseTime()
 	}
 
@@ -320,9 +323,6 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	if info != nil {
 		info.ReceivedResponseCount += int(imageCount)
-		if info.StreamStatus == nil {
-			info.StreamStatus = relaycommon.NewStreamStatus()
-		}
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 	}
 	return &usageResp.Usage, nil

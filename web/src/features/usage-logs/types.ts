@@ -312,6 +312,9 @@ export interface LogOtherData {
       terminal_received_at_unix_ms?: number
       terminal_flushed_at_unix_ms?: number
       client_canceled_at_unix_ms?: number
+      usage_drain_started_at_unix_ms?: number
+      downstream_bytes?: number
+      first_downstream_write_at_unix_ms?: number
     }
   }
   // Violation fee fields

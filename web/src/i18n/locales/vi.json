@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Local bytes written": "Số byte đã ghi cục bộ",
+    "First local write (Unix ms)": "Lần ghi đầu tiên (ms Unix)",
+    "Disconnect to usage collection": "Từ lúc ngắt kết nối đến lúc thu thập mức sử dụng",
     "Main site URL": "URL trang chính",
     "Model API URL": "URL API mô hình",
     "Enter an HTTP(S) base URL": "Nhập URL gốc HTTP(S)",

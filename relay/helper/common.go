@@ -37,17 +37,21 @@ func FlushWriter(c *gin.Context) (err error) {
 	// Gin's Flush drops the error from net/http. Prefer the error-aware
 	// path when the actual writer exposes it. Do not skip compression
 	// middleware or invoke Flush twice.
+	writer := c.Writer
+	if observed, ok := writer.(*httpStreamWriter); ok {
+		writer = observed.ResponseWriter
+	}
 	type errorFlusher interface{ FlushError() error }
-	if f, ok := c.Writer.(errorFlusher); ok {
+	if f, ok := writer.(errorFlusher); ok {
 		return f.FlushError()
 	}
-	if u, ok := c.Writer.(interface{ Unwrap() http.ResponseWriter }); ok {
+	if u, ok := writer.(interface{ Unwrap() http.ResponseWriter }); ok {
 		if f, ok := u.Unwrap().(errorFlusher); ok {
-			c.Writer.WriteHeaderNow()
+			writer.WriteHeaderNow()
 			return f.FlushError()
 		}
 	}
-	c.Writer.Flush()
+	writer.Flush()
 	return nil
 }
 
@@ -166,8 +170,10 @@ func StringData(c *gin.Context, str string) error {
 	return FlushWriter(c)
 }
 
+const pingComment = ": PING\n\n"
+
 func PingData(c *gin.Context) error {
-	return writeStreamComment(c, ": PING\n\n")
+	return writeStreamComment(c, pingComment)
 }
 
 func writeStreamComment(c *gin.Context, ping string) error {

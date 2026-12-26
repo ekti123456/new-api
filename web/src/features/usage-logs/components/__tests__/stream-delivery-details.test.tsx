@@ -65,6 +65,57 @@ test('late usage is distinguished from a delivered terminal in Chinese', async (
   assert.match(html, /断连后收到最终用量/)
   assert.match(html, /skipped/)
   assert.doesNotMatch(html, /flushed/)
+  assert.doesNotMatch(html, /本地写出|首次写出|断连至开始收尾/)
+})
+
+test('zero bytes and a delayed start of usage collection are explicit', async () => {
+  const translations = createInstance()
+  await translations
+    .use(initReactI18next)
+    .init({ lng: 'zh', resources: { zh } })
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={translations}>
+      <StreamDeliveryDetails
+        delivery={{
+          downstream_bytes: 0,
+          client_canceled_at_unix_ms: 1000,
+          usage_drain_started_at_unix_ms: 32250,
+          terminal_received_at_unix_ms: 32423,
+          usage_after_cancel: true,
+          terminal_write: 'skipped',
+          usage_source: 'upstream',
+        }}
+      />
+    </I18nextProvider>
+  )
+  assert.match(html, /本地写出/)
+  assert.match(html, />0 B</)
+  assert.match(html, /断连至开始收尾/)
+  assert.match(html, /31250 ms/)
+  assert.match(html, /断连后收到最终用量 · 31\.42 s/)
+  assert.doesNotMatch(html, /首次写出|写入成功/)
+})
+
+test('a partial write stays visible when the terminal was skipped', async () => {
+  const translations = createInstance()
+  await translations.use(initReactI18next).init({ lng: 'en', resources: {} })
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={translations}>
+      <StreamDeliveryDetails
+        delivery={{
+          downstream_bytes: 103,
+          first_downstream_write_at_unix_ms: 1789100000000,
+          client_canceled_at_unix_ms: 1789100005000,
+          usage_drain_started_at_unix_ms: 1789100005000,
+          terminal_write: 'skipped',
+        }}
+      />
+    </I18nextProvider>
+  )
+  assert.match(html, /103 B/)
+  assert.match(html, /1789100000000/)
+  assert.match(html, /skipped/)
+  assert.doesNotMatch(html, /Disconnect to usage collection|flushed/)
 })
 
 test('missing usage and write failure are shown without exposing markup', async () => {

@@ -12,7 +12,9 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -292,6 +294,7 @@ func TestOpenaiImageStreamHandlerWrapsJSONResponse(t *testing.T) {
 	body := `{"created":1710000000,"data":[{"b64_json":"first","revised_prompt":"draw a cat"},{"b64_json":"second"}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7,"input_tokens_details":{"image_tokens":2,"text_tokens":1}}}`
 
 	c, recorder, resp, info := newImageTestContext(t, body, "application/json", true)
+	defer helper.TrackHTTPStream(c, info)()
 	info.PriceData.UsePrice = true
 	info.PriceData.AddOtherRatio("n", 3)
 
@@ -312,6 +315,31 @@ func TestOpenaiImageStreamHandlerWrapsJSONResponse(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), `data: [DONE]`)
 	require.Equal(t, 2, strings.Count(recorder.Body.String(), `event: image_generation.completed`))
 	require.Equal(t, 2.0, info.PriceData.OtherRatios()["n"])
+	d := info.StreamStatus.DeliverySnapshot()
+	require.NotNil(t, d.DownstreamBytes)
+	assert.EqualValues(t, recorder.Body.Len(), *d.DownstreamBytes)
+	assert.Positive(t, d.FirstDownstreamWriteAt)
+}
+
+func TestImageJSONStreamDisconnectBeforeFirstWriteKeepsUpstreamUsage(t *testing.T) {
+	body := `{"data":[{"b64_json":"first"}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}`
+	c, recorder, resp, info := newImageTestContext(t, body, "application/json", true)
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	c.Request = c.Request.WithContext(ctx)
+	defer helper.TrackHTTPStream(c, info)()
+	cancel()
+	usage, err := OpenaiImageStreamHandler(c, info, resp)
+	require.Nil(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 7, usage.TotalTokens)
+	assert.Empty(t, recorder.Body.Bytes())
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+	d := info.StreamStatus.DeliverySnapshot()
+	require.NotNil(t, d.DownstreamBytes)
+	assert.Zero(t, *d.DownstreamBytes)
+	assert.Zero(t, d.FirstDownstreamWriteAt)
+	assert.Positive(t, d.ClientCanceledAt)
 }
 
 func TestOpenaiImageHandlerUsesPositiveActualCountForFixedPrice(t *testing.T) {

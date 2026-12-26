@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Local bytes written": "Octets écrits localement",
+    "First local write (Unix ms)": "Première écriture locale (ms Unix)",
+    "Disconnect to usage collection": "Déconnexion avant collecte de l’usage",
     "Main site URL": "URL du site principal",
     "Model API URL": "URL de l’API des modèles",
     "Enter an HTTP(S) base URL": "Saisissez une URL HTTP(S) de base",

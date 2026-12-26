@@ -176,7 +176,7 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other map[string]inter
 		"status":     status,
 		"end_reason": string(ss.EndReason),
 	}
-	if delivery.TerminalEvent != "" || delivery.UsageSource != "" || delivery.TerminalWrite != "" || delivery.ClientCanceledAt > 0 {
+	if delivery.TerminalEvent != "" || delivery.UsageSource != "" || delivery.TerminalWrite != "" || delivery.ClientCanceledAt > 0 || delivery.DownstreamBytes != nil {
 		streamInfo["delivery"] = delivery
 	}
 	if ss.EndError != nil {

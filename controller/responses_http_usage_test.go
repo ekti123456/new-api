@@ -39,6 +39,12 @@ func TestResponsesHTTPSettlesLegacyGeminiCache(t *testing.T) {
 
 	// One settlement for 17 uncached, 50 cached and 36 output tokens.
 	log := assertResponsesWSAccounting(t, f, []int{202})[0]
+	delivery := gjson.Get(log.Other, "stream_status.delivery")
+	assert.EqualValues(t, len(reply), delivery.Get("downstream_bytes").Int())
+	assert.Positive(t, delivery.Get("first_downstream_write_at_unix_ms").Int())
+	assert.Equal(t, "flushed", delivery.Get("terminal_write").Str)
+	assert.False(t, delivery.Get("client_canceled_at_unix_ms").Exists())
+	assert.False(t, delivery.Get("usage_drain_started_at_unix_ms").Exists())
 	assert.Equal(t, 67, log.PromptTokens)
 	assert.Equal(t, 36, log.CompletionTokens)
 	assert.EqualValues(t, 50, gjson.Get(log.Other, "cache_tokens").Int())

@@ -4,6 +4,17 @@ import type { LogOtherData } from '../types'
 
 type Status = LogOtherData['stream_status']
 
+export function formatLateUsage(
+  t: TFunction,
+  delivery: NonNullable<NonNullable<Status>['delivery']>
+): string {
+  const label = t('Final usage arrived after disconnect')
+  const end = delivery.terminal_received_at_unix_ms
+  const cancel = delivery.client_canceled_at_unix_ms
+  if (!end || !cancel || end <= cancel) return label
+  return `${label} · ${((end - cancel) / 1000).toFixed(2)} s`
+}
+
 export function getStreamIssue(
   t: TFunction,
   status: Status,
@@ -54,12 +65,7 @@ export function getStreamIssue(
   if (pending) {
     if (label !== t('Pending review')) receipt = t('Pending review')
   } else if (received && delivery?.usage_after_cancel) {
-    receipt = t('Final usage arrived after disconnect')
-    const end = delivery.terminal_received_at_unix_ms
-    const cancel = delivery.client_canceled_at_unix_ms
-    if (end && cancel && end > cancel) {
-      receipt += ` · ${((end - cancel) / 1000).toFixed(2)} s`
-    }
+    receipt = formatLateUsage(t, delivery)
   } else if (received) receipt = t('Usage received')
   else if (missing) receipt = t('Missing usage receipt')
   return { label, warning, receipt }

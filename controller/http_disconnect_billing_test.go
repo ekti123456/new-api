@@ -21,6 +21,43 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestHTTPDisconnectBeforeHeadersLogsZeroWritesAndOneReceipt(t *testing.T) {
+	f := newResponsesWSBillingTest(t, `tier("base", p * 2 + c * 10)`, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var attempts atomic.Int32
+	f.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		// Cancel the gateway's request before releasing the upstream headers.
+		cancel()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: "+`{"type":"response.completed","response":{"id":"r","status":"completed","usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}}`+"\n\ndata: [DONE]\n\n")
+	}
+	g := gin.New()
+	g.POST("/v1/responses", middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) {
+		defer common.CleanupBodyStorage(c)
+		Relay(c, types.RelayFormatOpenAIResponses)
+	})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello","stream":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer sk-"+f.token.Key)
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+
+	require.EqualValues(t, 1, attempts.Load())
+	require.Empty(t, rec.Body.Bytes())
+	log := assertResponsesWSAccounting(t, f, []int{150})[0]
+	d := gjson.Get(log.Other, "stream_status.delivery")
+	assert.Equal(t, "0", d.Get("downstream_bytes").Raw)
+	assert.False(t, d.Get("first_downstream_write_at_unix_ms").Exists())
+	assert.Equal(t, "skipped", d.Get("terminal_write").Str)
+	assert.True(t, d.Get("usage_after_cancel").Bool())
+	assert.Equal(t, "upstream", d.Get("usage_source").Str)
+	assert.Positive(t, d.Get("client_canceled_at_unix_ms").Int())
+	assert.GreaterOrEqual(t, d.Get("usage_drain_started_at_unix_ms").Int(), d.Get("client_canceled_at_unix_ms").Int())
+}
+
 // Exercise both HTTP connections, the normal middleware, and real settlement.
 // Upstream withholds its terminal event until the gateway observes the socket
 // cancellation, so a buffered terminal read before the disconnect cannot pass.
@@ -114,8 +151,11 @@ func TestHTTPDisconnectSettlesAfterClientLeaves(t *testing.T) {
 				assert.Equal(t, !late, gjson.Get(log.Other, "usage_pending_review").Bool())
 				assert.Equal(t, "client_gone", gjson.Get(log.Other, "stream_status.end_reason").String())
 				assert.Positive(t, gjson.Get(log.Other, "stream_status.delivery.client_canceled_at_unix_ms").Int())
+				assert.Positive(t, gjson.Get(log.Other, "stream_status.delivery.downstream_bytes").Int())
+				assert.Positive(t, gjson.Get(log.Other, "stream_status.delivery.first_downstream_write_at_unix_ms").Int())
 				if late {
 					assert.True(t, gjson.Get(log.Other, "stream_status.delivery.usage_after_cancel").Bool())
+					assert.Positive(t, gjson.Get(log.Other, "stream_status.delivery.usage_drain_started_at_unix_ms").Int())
 					assert.Equal(t, 800, log.PromptTokens)
 					assert.Equal(t, 10, log.CompletionTokens)
 					assert.EqualValues(t, 600, gjson.Get(log.Other, "cache_tokens").Int())

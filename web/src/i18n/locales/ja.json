@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Local bytes written": "ローカル書き込み量",
+    "First local write (Unix ms)": "初回書き込み（Unix ミリ秒）",
+    "Disconnect to usage collection": "切断から使用量の回収開始まで",
     "Main site URL": "メインサイト URL",
     "Model API URL": "モデル API URL",
     "Enter an HTTP(S) base URL": "HTTP(S) のベース URL を入力してください",

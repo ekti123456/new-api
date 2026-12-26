@@ -110,9 +110,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 		return
 	}
 
-	// 无条件新建 StreamStatus
-	info.StreamStatus = relaycommon.NewStreamStatus()
-	info.StreamRead = nil
+	info.BeginHTTPStreamAttempt()
 	started := time.Now()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -229,6 +227,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			data := frame.Data
 			if readUsage != nil && clientCtx.Err() != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, clientCtx.Err())
+				info.StreamStatus.BeginUsageDrain()
 				// Observe original types before normalization can hide a
 				// disagreement between the SSE name and the JSON payload.
 				if len(missed) != 0 && missed[0] != nil {
@@ -332,6 +331,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, clientCtx.Err())
 		delivery := info.StreamStatus.DeliverySnapshot()
 		if readUsage != nil && delivery.TerminalEvent == "" && delivery.UsageSource != "upstream" {
+			info.StreamStatus.BeginUsageDrain()
 			timer := time.NewTimer(grace)
 			select {
 			case <-stopChan:

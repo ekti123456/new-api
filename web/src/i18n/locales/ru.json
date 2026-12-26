@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Local bytes written": "Записано локально",
+    "First local write (Unix ms)": "Первая запись (мс Unix)",
+    "Disconnect to usage collection": "От отключения до сбора данных о расходе",
     "Main site URL": "URL основного сайта",
     "Model API URL": "URL API моделей",
     "Enter an HTTP(S) base URL": "Введите базовый URL HTTP(S)",

@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Local bytes written": "本地写出",
+    "First local write (Unix ms)": "首次写出（Unix 毫秒）",
+    "Disconnect to usage collection": "断连至开始收尾",
     "Main site URL": "主站 URL",
     "Model API URL": "模型 API URL",
     "Enter an HTTP(S) base URL": "请输入 HTTP(S) 根地址",
