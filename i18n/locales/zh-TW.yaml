@@ -263,6 +263,7 @@ common.invalid_input: "輸入不合法"
 
 # Distributor messages
 distributor.invalid_request: "無效的請求，{{.Error}}"
+distributor.responses_upload_timeout: "請求上傳逾時，尚未傳送至模型。請檢查網路或縮小附件後重試。"
 distributor.invalid_channel_id: "無效的管道 Id"
 distributor.channel_disabled: "該管道已被禁用"
 distributor.audio_video_input_disabled: "音訊與影片輸入已關閉。"

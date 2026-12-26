@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"compress/gzip"
+	"errors"
 	"io"
 	"net/http"
 
@@ -46,6 +47,10 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			gzipReader, err := gzip.NewReader(origBody)
 			if err != nil {
 				_ = origBody.Close()
+				if errors.Is(err, errResponsesUploadTimeout) {
+					abortResponsesUploadTimeout(c)
+					return
+				}
 				c.AbortWithStatus(http.StatusBadRequest)
 				return
 			}

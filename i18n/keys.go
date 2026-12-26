@@ -7,6 +7,7 @@ const (
 	MsgClientVersionTooOld         = "distributor.client_version_too_old"
 	MsgClientVersionMissing        = "distributor.client_version_missing"
 	MsgCodexPassiveModelRestricted = "distributor.codex_passive_model_restricted"
+	MsgResponsesUploadTimeout      = "distributor.responses_upload_timeout"
 )
 
 // Common error messages

@@ -262,6 +262,7 @@ common.invalid_input: "Invalid input"
 
 # Distributor messages
 distributor.invalid_request: "Invalid request: {{.Error}}"
+distributor.responses_upload_timeout: "Request upload timed out before the request was sent to the model. Check your connection or reduce the attachment size."
 distributor.invalid_channel_id: "Invalid channel ID"
 distributor.channel_disabled: "This channel has been disabled"
 distributor.audio_video_input_disabled: "Audio and video input is disabled."

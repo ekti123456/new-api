@@ -24,6 +24,8 @@ func abortInterruptedAdmission(c *gin.Context, stage string) bool {
 	switch {
 	case common.IsRequestBodyTooLargeError(readErr):
 		abortWithOpenAiMessage(c, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d MB", common.RequestBodyLimitMiB(c.Request.Context())))
+	case errors.Is(readErr, errResponsesUploadTimeout):
+		abortResponsesUploadTimeout(c)
 	case common.IsRequestBodyTimeout(readErr), errors.Is(ctxErr, context.DeadlineExceeded):
 		abortWithOpenAiMessage(c, http.StatusRequestTimeout, "Request timed out", types.ErrorCode("request_timeout"))
 	case errors.Is(ctxErr, context.Canceled), errors.Is(readErr, context.Canceled):
