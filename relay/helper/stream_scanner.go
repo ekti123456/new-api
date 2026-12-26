@@ -141,6 +141,15 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 
 	heartbeat := newStreamHeartbeat(info)
 	scanner.keepalive = heartbeat.upstream
+	// CodexBilling is attached only after matching the current request,
+	// user, channel and bound destination. Forwarding pings is optional
+	// and independent of whether upstream work is still advancing.
+	if info.IsOpenAIEventStream() && info.CodexBilling != nil {
+		scanner.onBufferedProgress = func() {
+			idle.Reset(streamingTimeout)
+			observed.LastBufferedProgressAt = observed.LastLineAt
+		}
+	}
 
 	logger.LogDebug(c, "relay timeout seconds: %d", common.RelayTimeout)
 	logger.LogDebug(c, "relay max idle conns: %d", common.RelayMaxIdleConns)

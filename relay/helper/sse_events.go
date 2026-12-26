@@ -41,7 +41,7 @@ func (f streamFrame) isHeartbeat() bool {
 	}
 	name := f.Data
 	if strings.HasPrefix(name, "[") && strings.HasSuffix(name, "]") {
-		name = name[1:len(name)-1]
+		name = name[1 : len(name)-1]
 	}
 	return isHeartbeatName(name)
 }
@@ -50,14 +50,15 @@ func (f streamFrame) isHeartbeat() bool {
 // senders without blank separators). Only an unfinished JSON value needs
 // buffering. Raw line activity is recorded separately from complete events.
 type SSEEventScanner struct {
-	lines      *bufio.Scanner
-	onLine     func() bool
-	keepalive  chan<- struct{}
-	started    bool
-	jsonEvents bool
-	limit      int
-	frame      streamFrame
-	err        error
+	lines              *bufio.Scanner
+	onLine             func() bool
+	onBufferedProgress func()
+	keepalive          chan<- struct{}
+	started            bool
+	jsonEvents         bool
+	limit              int
+	frame              streamFrame
+	err                error
 }
 
 func NewOpenAIEventScanner(body io.Reader) *SSEEventScanner {
@@ -103,6 +104,12 @@ func (s *SSEEventScanner) Scan() bool {
 					s.frame.Name = name
 				}
 			}
+			continue
+		}
+		// The restricted progress marker is consumed at this hop. It
+		// never becomes an event or a downstream payload.
+		if line == ": codex2api-buffered-progress-v1" && s.onBufferedProgress != nil {
+			s.onBufferedProgress()
 			continue
 		}
 		// Recognize only the fixed Codex2 transport comment. Never pass

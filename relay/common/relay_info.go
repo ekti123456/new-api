@@ -1165,14 +1165,15 @@ type OriginTaskRef struct {
 // StreamReadEvidence is only attached to slow or interrupted streams. All
 // times are measured locally at this hop, independently of token accounting.
 type StreamReadEvidence struct {
-	ElapsedMS      int64  `json:"elapsed_ms"`
-	LastDataAt     int64  `json:"last_data_at_unix_ms,omitempty"`
-	LastLineAt     int64  `json:"last_line_at_unix_ms,omitempty"`
-	ParentDeadline int64  `json:"parent_deadline_unix_ms,omitempty"`
-	IdleLimitMS    int64  `json:"idle_limit_ms,omitempty"`
-	ProtocolMajor  int    `json:"http_major,omitempty"`
-	Cancel         string `json:"cancel_source,omitempty"`
-	Reset          string `json:"reset_observed,omitempty"`
+	ElapsedMS              int64  `json:"elapsed_ms"`
+	LastDataAt             int64  `json:"last_data_at_unix_ms,omitempty"`
+	LastBufferedProgressAt int64  `json:"last_buffered_progress_at_unix_ms,omitempty"`
+	LastLineAt             int64  `json:"last_line_at_unix_ms,omitempty"`
+	ParentDeadline         int64  `json:"parent_deadline_unix_ms,omitempty"`
+	IdleLimitMS            int64  `json:"idle_limit_ms,omitempty"`
+	ProtocolMajor          int    `json:"http_major,omitempty"`
+	Cancel                 string `json:"cancel_source,omitempty"`
+	Reset                  string `json:"reset_observed,omitempty"`
 }
 
 // InternalSearchUsage is an administrative receipt, never a billing input.
