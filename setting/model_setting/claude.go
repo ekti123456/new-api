@@ -2,18 +2,16 @@ package model_setting
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
-//var claudeHeadersSettings = map[string][]string{}
-//
-//var ClaudeThinkingAdapterEnabled = true
-//var ClaudeThinkingAdapterMaxTokens = 8192
-//var ClaudeThinkingAdapterBudgetTokensPercentage = 0.8
+const defaultClaudeMaxTokens = 8192
 
 // ClaudeSettings 定义Claude模型的配置
 type ClaudeSettings struct {
@@ -28,26 +26,36 @@ var defaultClaudeSettings = ClaudeSettings{
 	HeadersSettings:        map[string]map[string][]string{},
 	ThinkingAdapterEnabled: true,
 	DefaultMaxTokens: map[string]int{
-		"default": 8192,
+		"default": defaultClaudeMaxTokens,
 	},
 	ThinkingAdapterBudgetTokensPercentage: 0.8,
 }
 
 // 全局实例
 var claudeSettings = defaultClaudeSettings
+var claudeSettingsMu sync.RWMutex
+
+// ConfigLock synchronizes registry reloads, individual option updates and exports.
+func (*ClaudeSettings) ConfigLock() sync.Locker { return &claudeSettingsMu }
 
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("claude", &claudeSettings)
 }
 
-// GetClaudeSettings 获取Claude配置
+// GetClaudeSettings returns a snapshot that an in-flight request can retain
+// while the next configuration is loaded.
 func GetClaudeSettings() *ClaudeSettings {
-	// check default max tokens must have default key
-	if _, ok := claudeSettings.DefaultMaxTokens["default"]; !ok {
-		claudeSettings.DefaultMaxTokens["default"] = 8192
+	claudeSettingsMu.RLock()
+	defer claudeSettingsMu.RUnlock()
+
+	snapshot := claudeSettings
+	snapshot.DefaultMaxTokens = maps.Clone(snapshot.DefaultMaxTokens)
+	snapshot.HeadersSettings = maps.Clone(snapshot.HeadersSettings)
+	for model, headers := range snapshot.HeadersSettings {
+		snapshot.HeadersSettings[model] = http.Header(headers).Clone()
 	}
-	return &claudeSettings
+	return &snapshot
 }
 
 func (c *ClaudeSettings) WriteHeaders(originModel string, httpHeader *http.Header) {
@@ -87,7 +95,10 @@ func (c *ClaudeSettings) GetDefaultMaxTokens(model string) int {
 	if maxTokens, ok := c.DefaultMaxTokens[model]; ok {
 		return maxTokens
 	}
-	return c.DefaultMaxTokens["default"]
+	if maxTokens, ok := c.DefaultMaxTokens["default"]; ok {
+		return maxTokens
+	}
+	return defaultClaudeMaxTokens
 }
 
 // ValidateClaudeDefaultMaxTokens validates the JSON persisted by the option
