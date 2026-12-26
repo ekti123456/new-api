@@ -1,5 +1,8 @@
 package constant
 
+const DefaultStreamResponseHeaderTimeout = 300
+
+var StreamResponseHeaderTimeout = DefaultStreamResponseHeaderTimeout
 var StreamingTimeout int
 var DifyDebug bool
 var MaxFileDownloadMB int

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	common2 "github.com/QuantumNous/new-api/common"
+	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/common"
@@ -648,7 +649,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	transportStarted := time.Now()
-	resp, err := client.Do(req)
+	var resp *http.Response
+	if info.IsStream {
+		resp, err = doStreamRequest(client, req, time.Duration(appconstant.StreamResponseHeaderTimeout)*time.Second)
+	} else {
+		resp, err = client.Do(req)
+	}
 	if err != nil {
 		common2.RecordUpstreamTransportError(c, req, err, time.Since(transportStarted))
 		logger.LogError(c, "do request failed: "+err.Error())
@@ -680,6 +686,40 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	_ = req.Body.Close()
 	_ = c.Request.Body.Close()
 	return resp, nil
+}
+
+// Bound the entire wait for headers, including a stalled request upload.
+// Client.Timeout or a request deadline would also cut off a healthy long body.
+// Keep the request's original context so a downstream disconnect can still
+// be followed by the existing final-usage drain on that same response.
+func doStreamRequest(client *http.Client, req *http.Request, limit time.Duration) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(req.Context())
+	timer := time.AfterFunc(limit, func() { cancel(context.DeadlineExceeded) })
+	resp, err := client.Do(req.WithContext(ctx))
+	if !timer.Stop() {
+		// The callback may still be running when headers race the deadline.
+		cancel(context.DeadlineExceeded)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, context.Cause(ctx)
+	}
+	if err != nil {
+		cancel(err)
+		return nil, err
+	}
+	resp.Body = &streamResponseBody{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+type streamResponseBody struct {
+	io.ReadCloser
+	cancel context.CancelCauseFunc
+}
+
+func (b *streamResponseBody) Close() error {
+	defer b.cancel(nil)
+	return b.ReadCloser.Close()
 }
 
 func DoTaskApiRequest(a interface {

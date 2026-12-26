@@ -15,9 +15,40 @@ type streamFrame struct {
 	Data string
 }
 
+func isHeartbeatName(name string) bool {
+	if name == "" || len(name) > len("response.keepalive") {
+		return false
+	}
+	switch strings.ToLower(name) {
+	case "ping", "pong", "heartbeat", "keepalive", "keep-alive", "keep_alive", "response.keepalive":
+		return true
+	}
+	return false
+}
+
+// Some providers use named SSE events or JSON pings instead of comments.
+// Preserve the frame for the adapter; only its effect on progress changes.
+func (f streamFrame) isHeartbeat() bool {
+	if isHeartbeatName(f.Name) {
+		return true
+	}
+	if strings.HasPrefix(f.Data, "{") {
+		kind := gjson.Get(f.Data, "type").Str
+		if kind == "" {
+			kind = gjson.Get(f.Data, "event").Str
+		}
+		return isHeartbeatName(kind)
+	}
+	name := f.Data
+	if strings.HasPrefix(name, "[") && strings.HasSuffix(name, "]") {
+		name = name[1:len(name)-1]
+	}
+	return isHeartbeatName(name)
+}
+
 // SSEEventScanner preserves the one-line fast path (including compatible
 // senders without blank separators). Only an unfinished JSON value needs
-// buffering. Line activity, including comments, still resets the idle timer.
+// buffering. Raw line activity is recorded separately from complete events.
 type SSEEventScanner struct {
 	lines      *bufio.Scanner
 	onLine     func() bool
@@ -65,8 +96,12 @@ func (s *SSEEventScanner) Scan() bool {
 			continue
 		}
 		if strings.HasPrefix(line, "event:") {
-			if s.jsonEvents && len(line) <= 144 {
-				s.frame.Name = strings.TrimSpace(line[6:])
+			s.frame.Name = ""
+			if len(line) <= 144 {
+				name := strings.TrimSpace(line[6:])
+				if s.jsonEvents || isHeartbeatName(name) {
+					s.frame.Name = name
+				}
 			}
 			continue
 		}

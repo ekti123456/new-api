@@ -127,7 +127,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞
 		scanner     = NewOpenAIEventScanner(resp.Body)
-		ticker      = time.NewTicker(streamingTimeout)
+		idle        = time.NewTimer(streamingTimeout)
 		wg          sync.WaitGroup // 用于等待所有 goroutine 退出
 		cleanupOnce sync.Once
 		stopOnce    sync.Once
@@ -156,8 +156,8 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 				_ = resp.Body.Close()
 			}
 
-			ticker.Stop()
 			wg.Wait()
+			idle.Stop()
 		})
 	}
 	// Ensure gin.Context is not returned to Gin's pool while any stream goroutine can still use it.
@@ -169,7 +169,6 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 		case <-stopChan:
 			return false
 		default:
-			ticker.Reset(streamingTimeout)
 			observed.LastLineAt = time.Now().UnixMilli()
 			return true
 		}
@@ -284,9 +283,14 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			}
 
 			if scanner.Text() != "[DONE]" {
-				observed.LastDataAt = observed.LastLineAt
-				info.SetFirstResponseTime()
-				info.ReceivedResponseCount++
+				// Keep the timer running through comments, blank lines,
+				// unfinished events and explicit transport heartbeats.
+				if !scanner.frame.isHeartbeat() {
+					idle.Reset(streamingTimeout)
+					observed.LastDataAt = observed.LastLineAt
+					info.SetFirstResponseTime()
+					info.ReceivedResponseCount++
+				}
 
 				select {
 				case dataChan <- scanner.frame:
@@ -323,7 +327,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 
 	// 主循环等待完成或超时
 	select {
-	case <-ticker.C:
+	case <-idle.C:
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, nil)
 	case <-stopChan:
 		// EndReason already set by the goroutine that triggered stopChan
@@ -335,7 +339,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			timer := time.NewTimer(grace)
 			select {
 			case <-stopChan:
-			case <-ticker.C:
+			case <-idle.C:
 			case <-timer.C:
 			}
 			timer.Stop()

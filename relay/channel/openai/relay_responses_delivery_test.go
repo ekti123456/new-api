@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -23,6 +24,58 @@ type responsesDeliveryBody struct {
 	io.ReadCloser
 	closed chan struct{}
 	once   sync.Once
+}
+
+func TestResponsesKeepaliveTimeoutPreservesDeliveryAndUsage(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+	for _, tc := range []struct {
+		name, first string
+	}{
+		{"uncommitted", ""},
+		{"after reasoning", `{"type":"response.reasoning_summary_text.delta","delta":"thinking"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, rec, resp, info := newResponsesChatTestContext(t, "", true)
+				reader, upstream := io.Pipe()
+				defer upstream.Close()
+				resp.Body = reader
+				info.SetEstimatePromptTokens(42_000)
+				go func() {
+					if tc.first != "" {
+						_, err := io.WriteString(upstream, "data: "+tc.first+"\n\n")
+						if !assert.NoError(t, err) {
+							return
+						}
+					}
+					time.Sleep(4 * time.Minute)
+					_, err := io.WriteString(upstream, ": keepalive\n\n")
+					assert.NoError(t, err)
+				}()
+				start := time.Now()
+				usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+				require.Equal(t, 5*time.Minute, time.Since(start))
+				require.Equal(t, relaycommon.StreamEndReasonTimeout, info.StreamStatus.EndReason)
+				if tc.first == "" {
+					require.NotNil(t, apiErr)
+					assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+					assert.False(t, c.Writer.Written())
+					assert.Nil(t, usage)
+					return
+				}
+				require.Nil(t, apiErr)
+				assert.Contains(t, rec.Body.String(), "thinking")
+				assert.Contains(t, rec.Body.String(), "response.failed")
+				assert.Contains(t, rec.Body.String(), "upstream_stream_break")
+				assert.NotContains(t, rec.Body.String(), "response.completed")
+				require.NotNil(t, usage)
+				assert.Zero(t, usage.TotalTokens)
+				assert.True(t, info.UsagePendingReview)
+			})
+		})
+	}
 }
 
 func TestAgentTaskUnavailableMarksStreamErrorWithoutEstimatingTokens(t *testing.T) {
