@@ -334,9 +334,11 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
 	})
 
+	var drainEnd string
 	// 主循环等待完成或超时
 	select {
 	case <-idle.C:
+		drainEnd = "idle"
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, nil)
 	case <-stopChan:
 		// EndReason already set by the goroutine that triggered stopChan
@@ -349,7 +351,9 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 			select {
 			case <-stopChan:
 			case <-idle.C:
+				drainEnd = "idle"
 			case <-timer.C:
+				drainEnd = "deadline"
 			}
 			timer.Stop()
 		}
@@ -360,6 +364,7 @@ func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo
 	// buffered event. Keep the disconnect fact even when EOF won the select.
 	if readUsage != nil && clientCtx.Err() != nil {
 		info.StreamStatus.FinishHTTPDisconnect(clientCtx.Err())
+		info.StreamStatus.FinishUsageDrain(grace, drainEnd)
 	}
 	// Preserve the transport evidence even if an already delivered terminal wins.
 	finishStreamRead(c.Request.Context(), info, observed, started)

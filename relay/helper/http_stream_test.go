@@ -49,6 +49,9 @@ func TestHTTPStreamCancellationBeforeHeadersPreservesReceiptClock(t *testing.T) 
 		assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
 		assert.Equal(t, canceled, d.ClientCanceledAt)
 		assert.Equal(t, headers, d.UsageDrainStartedAt)
+		assert.Equal(t, headers, d.UsageDrainFinishedAt)
+		assert.Equal(t, "receipt", d.UsageDrainEnd)
+		assert.Equal(t, streamUsageGrace.Milliseconds(), d.UsageDrainLimitMS)
 		assert.Equal(t, headers, d.TerminalReceivedAt)
 		assert.Equal(t, "skipped", d.TerminalWrite)
 		assert.True(t, d.UsageAfterCancel)
@@ -56,6 +59,71 @@ func TestHTTPStreamCancellationBeforeHeadersPreservesReceiptClock(t *testing.T) 
 		assert.Zero(t, *d.DownstreamBytes)
 		assert.Zero(t, d.FirstDownstreamWriteAt)
 	})
+}
+
+func TestResponsesReceiptAroundDrainDeadline(t *testing.T) {
+	const wait = 5 * time.Second
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+		want  string
+	}{
+		{"within", wait - time.Millisecond, "receipt"},
+		{"after", wait + time.Millisecond, "deadline"},
+		{"no_receipt", time.Second, "terminal_without_usage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reader, upstream := io.Pipe()
+				defer reader.Close()
+				defer upstream.Close()
+				c, resp, info := setupStreamTest(t, reader)
+				resp.Body = reader
+				info.DisablePing = true
+				ctx, cancel := context.WithCancel(c.Request.Context())
+				c.Request = c.Request.WithContext(ctx)
+				defer TrackHTTPStream(c, info)()
+				cancel()
+				synctest.Wait()
+				start := time.Now()
+				written := make(chan error, 1)
+				go func() {
+					time.Sleep(tc.delay)
+					_, err := io.WriteString(upstream, "data: terminal\n\n")
+					written <- err
+					_ = upstream.Close()
+				}()
+				observed := 0
+				scanStream(c, resp, info, func(string, *StreamResult) {
+					t.Error("wrote after cancellation")
+				}, func(s string) bool {
+					observed++
+					info.StreamStatus.ObserveTerminal("response.completed", "completed", "")
+					hasUsage := tc.want != "terminal_without_usage"
+					if hasUsage {
+						info.StreamStatus.SetUsageSource("upstream")
+					}
+					info.StreamStatus.RecordUndeliveredTerminal(hasUsage)
+					return true
+				}, wait)
+				d := info.StreamStatus.DeliverySnapshot()
+				require.Equal(t, tc.want, d.UsageDrainEnd)
+				require.Equal(t, start.UnixMilli(), d.UsageDrainStartedAt)
+				require.Equal(t, start.Add(min(tc.delay, wait)).UnixMilli(), d.UsageDrainFinishedAt)
+				if tc.want == "deadline" {
+					require.Error(t, <-written)
+					require.Zero(t, observed)
+					require.Empty(t, d.TerminalEvent)
+				} else {
+					require.NoError(t, <-written)
+					require.Equal(t, 1, observed)
+				}
+				// A subsequent cleanup has no authority to extend a finished wait.
+				info.StreamStatus.FinishUsageDrain(2*wait, "idle")
+				require.Equal(t, d, info.StreamStatus.DeliverySnapshot())
+			})
+		})
+	}
 }
 
 func TestHTTPStreamCountsWritesThroughTerminalWithoutPings(t *testing.T) {
@@ -80,6 +148,8 @@ func TestHTTPStreamCountsWritesThroughTerminalWithoutPings(t *testing.T) {
 		assert.Equal(t, first, d.FirstDownstreamWriteAt)
 		assert.Zero(t, d.ClientCanceledAt)
 		assert.Zero(t, d.UsageDrainStartedAt)
+		assert.Zero(t, d.UsageDrainFinishedAt)
+		assert.Empty(t, d.UsageDrainEnd)
 	})
 }
 

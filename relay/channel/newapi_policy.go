@@ -249,6 +249,7 @@ type newAPIPolicyMeta struct {
 }
 
 func applyNewAPIPolicyHeaders(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo, requestBody io.Reader) error {
+	common2.ClearResponsesUsageReview(c)
 	if req == nil {
 		return nil
 	}
@@ -277,6 +278,7 @@ func applyNewAPIPolicyHeaders(c *gin.Context, req *http.Request, info *relaycomm
 }
 
 func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo, requestBody io.Reader, cfg newAPIPolicyConfig) error {
+	common2.ClearResponsesUsageReview(c)
 	if req == nil {
 		return nil
 	}
@@ -502,6 +504,9 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	}
 	*req = *req.WithContext(context.WithValue(req.Context(), newAPIPolicyRequestContextKey{}, requestContext))
 	c.Set(newAPIPolicyRequestContextGinKey, requestContext)
+	if method == http.MethodPost && info.IsStream && strings.HasSuffix(path, "/responses") {
+		common2.BindResponsesUsageReview(c, meta.PlatformID, meta.InstanceID, info.UserId, info.ChannelId, requestID)
+	}
 	return nil
 }
 

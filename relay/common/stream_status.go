@@ -47,6 +47,9 @@ type StreamDeliveryStatus struct {
 	TerminalFlushedAt      int64  `json:"terminal_flushed_at_unix_ms,omitempty"`
 	ClientCanceledAt       int64  `json:"client_canceled_at_unix_ms,omitempty"`
 	UsageDrainStartedAt    int64  `json:"usage_drain_started_at_unix_ms,omitempty"`
+	UsageDrainFinishedAt   int64  `json:"usage_drain_finished_at_unix_ms,omitempty"`
+	UsageDrainLimitMS      int64  `json:"usage_drain_limit_ms,omitempty"`
+	UsageDrainEnd          string `json:"usage_drain_end,omitempty"`
 	DownstreamBytes        *int64 `json:"downstream_bytes,omitempty"`
 	FirstDownstreamWriteAt int64  `json:"first_downstream_write_at_unix_ms,omitempty"`
 	TerminalWrite          string `json:"terminal_write,omitempty"`
@@ -79,6 +82,27 @@ func (s *StreamStatus) BeginUsageDrain() {
 	if s.delivery.UsageDrainStartedAt == 0 {
 		s.delivery.UsageDrainStartedAt = time.Now().UnixMilli()
 	}
+}
+
+// Called after the reader and the delivery worker stop. An event already
+// queued at EOF or at the timer boundary can still carry the final receipt.
+func (s *StreamStatus) FinishUsageDrain(limit time.Duration, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.delivery.UsageDrainStartedAt == 0 || s.delivery.UsageDrainFinishedAt != 0 {
+		return
+	}
+	s.delivery.UsageDrainFinishedAt = time.Now().UnixMilli()
+	s.delivery.UsageDrainLimitMS = limit.Milliseconds()
+	switch {
+	case s.delivery.UsageSource == "upstream":
+		reason = "receipt"
+	case s.delivery.TerminalEvent != "":
+		reason = "terminal_without_usage"
+	case reason == "":
+		reason = "stream_closed"
+	}
+	s.delivery.UsageDrainEnd = reason
 }
 
 func (s *StreamStatus) SetEndReason(reason StreamEndReason, err error) {

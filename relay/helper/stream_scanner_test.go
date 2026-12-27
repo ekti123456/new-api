@@ -98,6 +98,11 @@ func TestDisconnectedUsageGraceIsBoundedEvenWithNewDeltas(t *testing.T) {
 	assert.GreaterOrEqual(t, elapsed, 75*time.Millisecond)
 	assert.Less(t, elapsed, 900*time.Millisecond)
 	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+	d := info.StreamStatus.DeliverySnapshot()
+	assert.Equal(t, "deadline", d.UsageDrainEnd)
+	assert.EqualValues(t, 75, d.UsageDrainLimitMS)
+	assert.GreaterOrEqual(t, d.UsageDrainFinishedAt, d.UsageDrainStartedAt)
+	assert.False(t, d.UsageAfterCancel)
 }
 
 // ---------- Basic correctness ----------

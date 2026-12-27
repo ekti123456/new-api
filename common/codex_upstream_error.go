@@ -46,6 +46,7 @@ func CodexUpstreamErrorAttemptForContext(c *gin.Context) *CodexUpstreamErrorAtte
 
 func ClearCodexUpstreamError(c *gin.Context) {
 	if c != nil {
+		ClearResponsesUsageReview(c)
 		c.Set(codexUpstreamErrorKey, &CodexUpstreamErrorAttempt{})
 	}
 }

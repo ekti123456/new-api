@@ -364,6 +364,18 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
 	other = appendRequestAdminMetadata(c, other)
+	if id := common.ResponsesUsageReviewID(c, userId, channelId); id != "" {
+		if other == nil {
+			other = make(map[string]interface{})
+		}
+		admin, _ := other["admin_info"].(map[string]interface{})
+		if admin == nil {
+			admin = make(map[string]interface{})
+			other["admin_info"] = admin
+		}
+		admin["usage_review_id"] = id
+		admin["usage_settlement"] = "error_log"
+	}
 	other = appendUpstreamResponseModel(c, other)
 	other = appendCodexUpstreamError(c, channelId, other)
 	otherStr := common.MapToJsonStr(other)

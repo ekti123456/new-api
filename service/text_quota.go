@@ -487,8 +487,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	}
 
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
+	settlementErr := SettleBilling(ctx, relayInfo, summary.Quota)
+	if settlementErr != nil {
+		logger.LogError(ctx, "error settling billing: "+settlementErr.Error())
 	}
 
 	logModel := summary.ModelName
@@ -517,6 +518,26 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	if relayInfo.UsagePendingReview {
 		other["usage_pending_review"] = true
+	}
+	if id := common.ResponsesUsageReviewID(ctx, relayInfo.UserId, relayInfo.ChannelId); id != "" {
+		// An acknowledged settlement can have zero cost. Missing usage or
+		// a failed settlement must never be inferred from the amount alone.
+		outcome := "settled"
+		switch {
+		case settlementErr != nil:
+			outcome = "settlement_failed"
+		case relayInfo.UsagePendingReview:
+			outcome = "pending_usage"
+		case originUsage == nil || relayInfo.EmptyUpstreamResponse:
+			outcome = "no_receipt"
+		}
+		admin, _ := other["admin_info"].(map[string]interface{})
+		if admin == nil {
+			admin = make(map[string]interface{})
+			other["admin_info"] = admin
+		}
+		admin["usage_review_id"] = id
+		admin["usage_settlement"] = outcome
 	}
 	if perCallSearch {
 		other["cache_usage_per_call"] = true

@@ -87,6 +87,7 @@ func TestDisconnectedHTTPUsageSettlement(t *testing.T) {
 			defer cancel()
 			ctx.Request = httptest.NewRequestWithContext(requestCtx, "POST", "/v1/chat/completions", nil)
 			ctx.Set(common.RequestIdKey, "test-disconnect")
+			common.BindResponsesUsageReview(ctx, "test-platform", "test-instance", 1, 1, "test-disconnect")
 			info := makeRelayInfo(`tier("base", 8000 + p * 2 + c * 4)`, 1, 207179, 20)
 			info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: 1}
 			info.UserId, info.TokenId, info.TokenKey = 1, 1, "test-disconnect"
@@ -153,6 +154,16 @@ func TestDisconnectedHTTPUsageSettlement(t *testing.T) {
 			assert.Equal(t, wantQuota, log.Quota)
 			var other map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+			if !tc.audio {
+				admin, ok := other["admin_info"].(map[string]any)
+				require.True(t, ok)
+				assert.Equal(t, common.ResponsesUsageReviewID(ctx, 1, 1), admin["usage_review_id"])
+				if tc.actual {
+					assert.Equal(t, "settled", admin["usage_settlement"])
+				} else {
+					assert.Equal(t, "pending_usage", admin["usage_settlement"])
+				}
+			}
 			if tc.actual {
 				assert.NotContains(t, other, "usage_pending_review")
 				assert.Equal(t, float64(80), other["cache_tokens"])

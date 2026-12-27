@@ -76,6 +76,7 @@ func TestApplyNewAPIPolicyHeadersSignsV1IdentityAndMetadata(t *testing.T) {
 		UserEmail:               "user@example.com",
 		UserGroup:               "default",
 		RequestId:               "req-newapi-policy-1",
+		IsStream:                true,
 		OriginModelName:         "gpt-5",
 		RelayFormat:             types.RelayFormatOpenAIResponses,
 		FinalRequestRelayFormat: types.RelayFormatOpenAIResponses,
@@ -88,6 +89,8 @@ func TestApplyNewAPIPolicyHeadersSignsV1IdentityAndMetadata(t *testing.T) {
 	}
 
 	require.NoError(t, applyNewAPIPolicyHeaders(context, upstreamRequest, info, bytes.NewReader(body)))
+	assert.Len(t, common2.ResponsesUsageReviewID(context, info.UserId, info.ChannelId), 64)
+	assert.Empty(t, common2.ResponsesUsageReviewID(context, info.UserId, info.ChannelId+1))
 
 	bodyDigest := sha256.Sum256(body)
 	bodyDigestHex := hex.EncodeToString(bodyDigest[:])
