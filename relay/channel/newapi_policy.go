@@ -168,6 +168,14 @@ type newAPIPolicyRequestContextKey struct{}
 const newAPIPolicyRequestContextGinKey = "newapi_codex2api_policy_request_context"
 
 type newAPIPolicyMeta struct {
+	// Bounded diagnostics for control requests only. These fields are
+	// never used to choose an owner, exempt an operation or authorize it.
+	ForkSource string `json:"fork_source,omitempty"`
+	ForkGraph  string `json:"fork_graph,omitempty"`
+
+	// A coherent user side chat in the original Responses graph. This
+	// signed hint cannot itself authorize dispatch or change the tariff.
+	UserSideChat bool `json:"user_side_chat,omitempty"`
 	// The server-selected channel pool is independent of the downstream key's
 	// own groups. Only the signed policy envelope may carry this decision.
 	UARouted               bool   `json:"ua_routed,omitempty"`
@@ -435,6 +443,21 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 		meta.SessionAccounting = "bypass"
 		meta.PassiveFeature = feature
 	}
+	if meta.ForkedFromSessionFingerprint != "" && strings.HasSuffix(path, "/v1/session-windows") {
+		switch native.threadSource {
+		case "user", "tui_side_chat", "thread_sample":
+			meta.ForkSource = native.threadSource
+		default:
+			meta.ForkSource = "other"
+		}
+		meta.ForkGraph = native.forkGraph
+	}
+	meta.UserSideChat = native.userSideChat && method == http.MethodPost && meta.OriginalEndpoint == "/v1/responses" &&
+		(strings.HasSuffix(path, "/v1/session-windows") || strings.HasSuffix(path, "/v1/responses")) &&
+		native.rootID == rootSession.rootID && meta.ThreadSource == "user" && meta.RequestKind == "turn" &&
+		meta.RootSessionRelation == newAPIPolicyRootSessionRelationRelated && meta.ForkedFromSessionFingerprint != "" &&
+		meta.PassiveFeature == "" && meta.SubagentKind == "" && meta.SessionAccounting == "" && !meta.UARouted &&
+		meta.RootAssociation == "" && !c.GetBool(common2.CodexProtocolCompactionKey)
 	if meta.ThreadSource == "memory_consolidation" && meta.RequestKind == "turn" && native == rootSession &&
 		method == http.MethodPost && path == "/v1/chat/completions" && isChatCompletionIngress(c) {
 		prepareChatMemoryIdentity(c, req.Header, info, native, &meta)

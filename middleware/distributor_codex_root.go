@@ -617,6 +617,53 @@ func applyCodexTurnRootRoute(c *gin.Context, resolution relaychannel.CodexRootSe
 	return resolution, role.PassiveFeature, true, nil
 }
 
+// A side chat may stop sending forked_from_thread_id on later turns.
+// Require its own saved user thread. A tool continuation without a composer
+// trigger must additionally match the exact user turn and channel binding.
+func restoreSideChatOwner(c *gin.Context, r *relaychannel.CodexRootSessionResolution) error {
+	if r.ThreadSource != "tui_side_chat" || r.RequestKind != "turn" || !r.Resolved ||
+		r.IdentityConflict || r.ThreadSourceInvalid || r.TurnLineageConflict || r.SubagentKind != "" ||
+		r.ForkedFromID != "" || r.TurnID == "" || r.RootID == "" || r.RootID != r.ThreadID || r.SessionID != r.RootID ||
+		c.Request.Method != http.MethodPost || c.Request.URL.Path != "/v1/responses" {
+		return nil
+	}
+	if r.Related && !r.ParentThreadPresent ||
+		r.RootTurnID != "" && r.RootTurnID != r.TurnID && r.RootTurnID != r.ParentTurnID {
+		return nil
+	}
+	switch r.TurnTrigger {
+	case "composer", "composer_queue", "":
+	default:
+		return nil
+	}
+	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
+	if userID <= 0 {
+		return nil
+	}
+	mapping, _, found, err := service.ResolveCodexThreadRootBinding(c.Request.Context(), userID, r.ThreadID)
+	if err != nil {
+		return err
+	}
+	if !found || !mapping.RootOwner || mapping.RootID != r.RootID || mapping.UARoutingOnly || mapping.SubagentKind != "" || mapping.PassiveFeature != "" {
+		return nil
+	}
+	if r.TurnTrigger == "" {
+		prior, ok, err := service.LoadCodexTurnRootBindingContext(c.Request.Context(), userID, r.TurnID)
+		if err != nil {
+			return err
+		}
+		if !ok || !prior.RootOwner || prior.ThreadSource != "user" || prior.SubagentKind != "" || prior.PassiveFeature != "" ||
+			prior.RootID != mapping.RootID || prior.BindingFingerprint != mapping.BindingFingerprint || prior.UARoutingOnly != mapping.UARoutingOnly {
+			return nil
+		}
+	}
+	if !relaychannel.SetCodexTurnRootSessionOverride(c, r.RootID, false, "", "user", "turn", "") {
+		return errors.New("invalid side chat continuation")
+	}
+	r.ThreadSource, r.Related = "user", false
+	return nil
+}
+
 func resolveCodexUserRootRoute(c *gin.Context, resolution relaychannel.CodexRootSessionResolution) (relaychannel.CodexRootSessionResolution, error) {
 	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
 	if resolution.IdentityConflict && (strings.TrimSpace(resolution.TurnID) != "" ||

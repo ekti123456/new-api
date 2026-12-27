@@ -230,6 +230,8 @@ type newAPIPolicyRootSessionResolution struct {
 	confirmedChatThread bool
 	reason              string
 	independentRoot     bool
+	userSideChat        bool
+	forkGraph           string
 	policyParentID      string
 	rootID              string
 	threadID            string
@@ -257,6 +259,7 @@ type CodexRootSessionResolution struct {
 	ChatThreadCandidate bool
 	IndependentRoot     bool
 	PolicyParentID      string
+	ParentThreadPresent bool
 	SessionID           string
 	RootID              string
 	ThreadID            string
@@ -357,6 +360,7 @@ func ResolveCodexRootSessionForDistribution(c *gin.Context) CodexRootSessionReso
 		ChatThreadCandidate: resolution.state == newAPIPolicyRootSessionConflict && evidence.isUnlinkedChatThread(c),
 		IndependentRoot:     resolution.independentRoot || independentCodexRootVersion(c) == codexfork.Version,
 		PolicyParentID:      independentCodexPolicyParent(c),
+		ParentThreadPresent: evidence.parents.resolved() != "",
 		SessionID:           session.resolved(),
 		RootID:              resolution.rootID,
 		ThreadID:            resolution.threadID,
@@ -625,6 +629,36 @@ func analyzeNewAPIPolicyRootSession(c *gin.Context, info *relaycommon.RelayInfo,
 		threadSource:        evidence.threadSources.resolved(),
 		requestKind:         evidence.requestKinds.resolved(),
 		subagentKind:        evidence.subagents.value,
+	}
+	if result.forkedFromID != "" {
+		switch {
+		case evidence.conflict() || evidence.threadSources.conflict || evidence.requestKinds.conflict || result.turnLineageConflict:
+			result.forkGraph = "conflict"
+		case evidence.metadataRoots.value == "":
+			result.forkGraph = "missing_root"
+		case result.threadID == "":
+			result.forkGraph = "missing_thread"
+		case result.threadID != result.rootID:
+			result.forkGraph = "different_leaf"
+		case coherentCodexFork(evidence):
+			result.forkGraph = "self_root"
+		default:
+			result.forkGraph = "unconfirmed"
+		}
+	}
+	// Distribution may normalize a sampling fork and a side chat to the
+	// same user label. Keep evidence from the original graph before that
+	// normalization. Never infer eligibility from the normalized role alone.
+	result.userSideChat = result.threadSource == "tui_side_chat" && result.requestKind == "turn" &&
+		result.state == newAPIPolicyRootSessionResolved && result.threadID == result.rootID &&
+		result.windowID != "" && validNewAPIPolicyRootSessionUUID(result.turnID) &&
+		!result.turnLineageConflict && !evidence.turnTriggers.conflict &&
+		(result.turnTrigger == "" || result.turnTrigger == "composer" || result.turnTrigger == "composer_queue") &&
+		coherentCodexFork(evidence)
+	if result.userSideChat && info != nil {
+		if req, ok := info.Request.(*dto.OpenAIResponsesRequest); ok && req != nil && req.Generate != nil && !*req.Generate {
+			result.userSideChat = false
+		}
 	}
 	if confirmed {
 		result.reason = "chat_confirmed_root"

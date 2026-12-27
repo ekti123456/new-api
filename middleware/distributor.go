@@ -55,6 +55,11 @@ func Distribute() func(c *gin.Context) {
 		}
 		usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 		rootSession := relaychannel.ResolveCodexRootSessionForDistribution(c)
+		if err := restoreSideChatOwner(c, &rootSession); err != nil {
+			logCodexPassiveRouteFailure(c, "side_chat", modelRequest.Model, rootSession, err)
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": usingGroup, "Model": modelRequest.Model}), types.ErrorCodeModelNotFound)
+			return
+		}
 		backgroundForward := relaychannel.IsCodexBackgroundRequest(rootSession)
 		// Keep the established user-fork treatment for unknown future desktop
 		// labels; a root/leaf-equal fork is not a background account lookup.
