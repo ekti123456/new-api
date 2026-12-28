@@ -75,6 +75,10 @@ func isMediaPart(kind string) bool {
 		return false
 	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
+	switch kind {
+	case "input_video_reference", "video_read_call", "video_read_call_output", "video_metadata_call", "video_metadata_call_output":
+		return true
+	}
 	return kind == "audio" || kind == "video" || mediaField(kind)
 }
 

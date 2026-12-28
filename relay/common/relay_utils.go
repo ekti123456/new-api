@@ -24,6 +24,15 @@ type HasImage interface {
 }
 
 func GetFullRequestURL(baseURL string, requestURL string, channelType int) string {
+	// A Responses project may be configured at either the API root or /v1.
+	// Keep Files and inference on exactly the same base, including compact.
+	if channelType == constant.ChannelTypeOpenAI || channelType == constant.ChannelTypeNewAPI || channelType == constant.ChannelTypeSub2API {
+		path, _, _ := strings.Cut(requestURL, "?")
+		if path == "/v1/files" || path == "/v1/responses" || path == "/v1/responses/compact" {
+			baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
+		}
+	}
+
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
 
 	if strings.HasPrefix(baseURL, "https://gateway.ai.cloudflare.com") {

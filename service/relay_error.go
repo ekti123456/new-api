@@ -16,10 +16,13 @@ import (
 )
 
 func ShouldRetryRelayError(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
+	if _, bound := common.GetContextKey(c, constant.ContextKeyResponseFile); bound {
+		return false
+	}
 	if c.GetBool("window_billing_pinned") {
 		return false
 	}
-	if openaiErr == nil {
+	if openaiErr == nil || IsTerminalCodexSessionError(openaiErr) {
 		return false
 	}
 	if diagnostic, ok := common.GetCodexDispatchDiagnostic(c, c.GetInt("channel_id"), openaiErr.StatusCode); ok && (diagnostic.Retry == "stop" || diagnostic.Retry == "backoff_same_route" || diagnostic.Stream) {

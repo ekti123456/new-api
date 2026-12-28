@@ -34,6 +34,9 @@ func mediaRequest(t *testing.T, route, ct, body string) *gin.Context {
 
 func TestDisabledInputTypes(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"hosted video", `{"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"file-test"}]}]}`},
+		{"client video", `{"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip"}]}]}`},
+		{"video result", `{"input":[{"type":"video_read_call_output","output":{"audio":{"start_seconds":0},"frames":[{"timestamp_seconds":1}]}}]}`},
 		{"inline audio", `{"input":[{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,secret"}]}]}`},
 		{"referenced audio", `{"input":[{"type":"input_audio","file_id":"secret"}]}`},
 		{"tool audio", `{"input":[{"type":"custom_tool_call_output","output":[{"type":"input_audio","audio_url":"secret"}]}]}`},

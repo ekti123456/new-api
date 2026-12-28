@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -23,7 +25,7 @@ func setupTrafficDB(t *testing.T) *gorm.DB {
 	d.SetMaxOpenConns(1)
 	DB = db
 	t.Cleanup(func() { DB = old; require.NoError(t, d.Close()) })
-	require.NoError(t, db.AutoMigrate(&User{}, &RelayTrafficHour{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &RelayTrafficHour{}, &RelayURLHour{}))
 	require.NoError(t, db.Create(&User{Id: 10, Username: "ten", AffCode: "10"}).Error)
 	require.NoError(t, db.Create(&User{Id: 20, Username: "twenty", AffCode: "20"}).Error)
 	return db
@@ -133,4 +135,83 @@ func TestRelayTrafficWindowsUpsertAndPages(t *testing.T) {
 		_, err = GetRelayTraffic(t.Context(), RelayTrafficQuery{Hours: bad[0], Page: bad[1], UserID: bad[2], Group: "user"})
 		require.Error(t, err)
 	}
+}
+
+func TestRelayTrafficURLAndEndpointDrillDown(t *testing.T) {
+	setupTrafficDB(t)
+	stop := StartTrafficRecorder()
+	add := func(id int, host, route string, upload int64) {
+		tr := &common.Traffic{UserID: id, AccessURL: host, Route: route}
+		tr.ClientIn.Store(upload)
+		tr.UpstreamOut.Store(upload + 25)
+		RecordRelayTraffic(tr, false)
+	}
+	add(10, "https://a.example", "POST /v1/files", 500)
+	add(10, "https://b.example", "POST /v1/responses", 300)
+	add(20, "https://a.example", "WS /v1/responses", 100)
+	activeTraffic.Load().flush()
+	add(10, "https://a.example", "POST /v1/files", 500)
+	stop()
+	q := RelayTrafficQuery{Group: "url", Page: 1, Hours: 24}
+	page, err := GetRelayTraffic(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 2)
+	require.Equal(t, "https://a.example", page.Items[0].AccessURL)
+	require.Equal(t, int64(1100), page.Items[0].ClientIn)
+	require.Equal(t, int64(4), page.Totals.Requests)
+	q.Group = "route"
+	q.AccessURL = "https://a.example"
+	page, err = GetRelayTraffic(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 2)
+	require.Equal(t, "POST /v1/files", page.Items[0].Route)
+	require.Equal(t, int64(1000), page.Items[0].ClientIn)
+	q.Username = "twenty"
+	page, err = GetRelayTraffic(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "WS /v1/responses", page.Items[0].Route)
+	q.UserID = 10
+	page, err = GetRelayTraffic(t.Context(), q)
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
+	q = RelayTrafficQuery{Group: "user", Page: 1, Hours: 24}
+	page, err = GetRelayTraffic(t.Context(), q)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), page.Totals.Requests)
+	require.Equal(t, int64(1400), page.Totals.ClientIn)
+}
+
+func TestRelayTrafficOneQueryPerFilterPerSecond(t *testing.T) {
+	var c relayPageCache
+	q := RelayTrafficQuery{Group: "url", Hours: 24, Page: 1}
+	var calls atomic.Int64
+	load := func(_ context.Context, q RelayTrafficQuery) (*RelayTrafficPage, error) {
+		calls.Add(1)
+		return &RelayTrafficPage{Since: int64(q.UserID)}, nil
+	}
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			res, err := c.read(t.Context(), q, 10, load)
+			assert.NoError(t, err)
+			assert.Equal(t, int64(0), res.Since)
+		})
+	}
+	wg.Wait()
+	require.Equal(t, int64(1), calls.Load())
+	q.UserID = 70
+	next, err := c.read(t.Context(), q, 10, load)
+	require.NoError(t, err)
+	require.Equal(t, int64(70), next.Since)
+	_, err = c.read(t.Context(), q, 11, load)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), calls.Load())
+	_, err = c.read(t.Context(), q, 12, func(context.Context, RelayTrafficQuery) (*RelayTrafficPage, error) {
+		return nil, context.DeadlineExceeded
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = c.read(t.Context(), q, 12, load)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), calls.Load())
 }

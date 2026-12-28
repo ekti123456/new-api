@@ -111,7 +111,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 		}
 		if newAPIError != nil {
-			if newAPIError.GetErrorCode() == "native_compaction_required" && !c.Writer.Written() {
+			var unpriced helper.UnpricedModelError
+			if !c.Writer.Written() && (service.IsTerminalCodexSessionError(newAPIError) ||
+				newAPIError.StatusCode == http.StatusBadRequest && errors.As(newAPIError, &unpriced)) {
 				c.Header("X-Should-Retry", "false")
 			}
 			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))

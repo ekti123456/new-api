@@ -168,6 +168,27 @@ func codex2APIPolicyErrorOptions(resp *http.Response) []types.NewAPIErrorOptions
 	return []types.NewAPIErrorOptions{types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog()}
 }
 
+const (
+	codexOwnerConflict   = "codex_session_continuity_owner_conflict"
+	codexContextRequired = "codex_session_failover_context_required"
+)
+
+// IsTerminalCodexSessionError keeps deterministic client rejections intact
+// through channel mapping and retry selection. A transient ownership-store
+// error or a renewable billing reservation must retain its own policy.
+func IsTerminalCodexSessionError(failure *types.NewAPIError) bool {
+	if failure == nil || failure.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(string(failure.GetErrorCode()))) {
+	case codexOwnerConflict, codexContextRequired, "native_compaction_required",
+		"session_creation_limit_exceeded", "account_session_capacity_exceeded":
+		return true
+	default:
+		return false
+	}
+}
+
 func isCodex2APINonRetryableSessionError(resp *http.Response, openAIError *types.OpenAIError) bool {
 	if resp == nil || openAIError == nil {
 		return false
@@ -177,7 +198,7 @@ func isCodex2APINonRetryableSessionError(resp *http.Response, openAIError *types
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "session_model_unavailable", "codex_background_root_unavailable", "codex_root_account_wait_timeout", "codex_root_already_named", "window_billing_refresh_required", "native_compaction_required":
+	case "session_model_unavailable", "codex_background_root_unavailable", "codex_root_account_wait_timeout", "codex_root_already_named", "window_billing_refresh_required", "native_compaction_required", codexOwnerConflict, codexContextRequired:
 		return resp.StatusCode == http.StatusBadRequest
 	case "account_session_capacity_exceeded":
 		return resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusTooManyRequests
@@ -203,9 +224,9 @@ func ResetStatusCode(newApiErr *types.NewAPIError, statusCodeMappingStr string) 
 	if newApiErr == nil {
 		return
 	}
-	// This local protocol rejection cannot be recovered by changing channels.
+	// These protocol rejections cannot be recovered by changing channels.
 	// Keep 400 even when a channel maps general client errors to retryable 5xx.
-	if newApiErr.GetErrorCode() == "native_compaction_required" && types.IsSkipRetryError(newApiErr) {
+	if IsTerminalCodexSessionError(newApiErr) {
 		return
 	}
 	if statusCodeMappingStr == "" || statusCodeMappingStr == "{}" {

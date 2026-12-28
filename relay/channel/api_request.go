@@ -377,6 +377,21 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	return resp, nil
 }
 
+// PrepareResponseFileRequest signs the exact upstream method, path and
+// rebuilt multipart body, including on requests to a signed Codex2 gateway.
+func PrepareResponseFileRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) error {
+	contentType := req.Header.Get("Content-Type")
+	if err := ApplyHeaderOverride(info, c, req); err != nil {
+		return err
+	}
+	if req.Method == http.MethodPost {
+		req.Header.Set("Content-Type", contentType)
+	} else {
+		req.Header.Del("Content-Type")
+	}
+	return applyNewAPIPolicyHeaders(c, req, info, req.Body)
+}
+
 func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {

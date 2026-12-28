@@ -34,29 +34,31 @@ func CreateUserNotification(notification *UserNotification) error {
 	if notification.CreatedAt <= 0 {
 		notification.CreatedAt = userNotificationNow().Unix()
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		if err := deleteExpiredUserNotifications(tx, notification.UserId, userNotificationNow().Unix()); err != nil {
+	return DB.Transaction(func(tx *gorm.DB) error { return createUserNotificationTx(tx, notification) })
+}
+
+func createUserNotificationTx(tx *gorm.DB, notification *UserNotification) error {
+	if err := deleteExpiredUserNotifications(tx, notification.UserId, userNotificationNow().Unix()); err != nil {
+		return err
+	}
+	if err := tx.Create(notification).Error; err != nil {
+		return err
+	}
+	var staleIds []int64
+	if err := tx.Model(&UserNotification{}).
+		Where("user_id = ?", notification.UserId).
+		Order("id DESC").
+		Limit(userNotificationRetentionLimit).
+		Offset(userNotificationRetentionLimit).
+		Pluck("id", &staleIds).Error; err != nil {
+		return err
+	}
+	if len(staleIds) > 0 {
+		if err := tx.Where("id IN ?", staleIds).Delete(&UserNotification{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Create(notification).Error; err != nil {
-			return err
-		}
-		var staleIds []int64
-		if err := tx.Model(&UserNotification{}).
-			Where("user_id = ?", notification.UserId).
-			Order("id DESC").
-			Limit(userNotificationRetentionLimit).
-			Offset(userNotificationRetentionLimit).
-			Pluck("id", &staleIds).Error; err != nil {
-			return err
-		}
-		if len(staleIds) > 0 {
-			if err := tx.Where("id IN ?", staleIds).Delete(&UserNotification{}).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func ListUserNotifications(userId int) ([]UserNotification, int64, error) {

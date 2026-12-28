@@ -10,6 +10,9 @@ import (
 // PluginRouteAllowed isolates explicitly bound plugin channels on both cached
 // and database-backed selection. Other paths retain the existing selector.
 func (channel *Channel) PluginRouteAllowed(path, model string) bool {
+	if IsResponseFilesPath(path) {
+		return SupportsResponseFiles(channel.Type)
+	}
 	if key, generic := strings.CutPrefix(path, "/v1/tasks/"); generic {
 		if key == "" || strings.Contains(key, "/") {
 			return false

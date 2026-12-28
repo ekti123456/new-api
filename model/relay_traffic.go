@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -45,6 +47,24 @@ type RelayTrafficHour struct {
 
 func (RelayTrafficHour) TableName() string { return "relay_traffic_hours" }
 
+// A separate rollup leaves existing session primary keys and historical
+// counters intact. Routes never contain a raw query or a concrete file ID.
+type RelayURLKey struct {
+	BucketTs  int64  `gorm:"primaryKey;autoIncrement:false;index:idx_traffic_url_user,priority:2"`
+	UserID    int    `gorm:"primaryKey;autoIncrement:false;index:idx_traffic_url_user,priority:1"`
+	Route     string `gorm:"size:160"`
+	AccessURL string `gorm:"size:272"`
+}
+
+type RelayURLHour struct {
+	// A fixed-length key keeps the composite index within MySQL limits.
+	RouteKey           string `gorm:"primaryKey;size:64"`
+	RelayURLKey        `gorm:"embedded"`
+	RelayTrafficTotals `gorm:"embedded"`
+}
+
+func (RelayURLHour) TableName() string { return "relay_url_hours" }
+
 func (s *RelayTrafficTotals) add(t RelayTrafficTotals) {
 	s.Requests += t.Requests
 	s.Failures += t.Failures
@@ -83,18 +103,44 @@ func saveTraffic(db *gorm.DB, batch []RelayTrafficHour) error {
 		}
 		return a.SessionTag < b.SessionTag
 	})
+	return upsertTraffic(db, RelayTrafficHour{}.TableName(), "session_tag", &batch)
+}
+
+func saveURLTraffic(db *gorm.DB, rows map[RelayURLKey]RelayTrafficTotals) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	batch := make([]RelayURLHour, 0, len(rows))
+	for k, v := range rows {
+		digest := sha256.Sum256([]byte(k.AccessURL + "\x00" + k.Route))
+		batch = append(batch, RelayURLHour{RouteKey: hex.EncodeToString(digest[:]), RelayURLKey: k, RelayTrafficTotals: v})
+	}
+	sort.Slice(batch, func(i, j int) bool {
+		a, b := batch[i], batch[j]
+		if a.BucketTs != b.BucketTs {
+			return a.BucketTs < b.BucketTs
+		}
+		if a.UserID != b.UserID {
+			return a.UserID < b.UserID
+		}
+		return a.RouteKey < b.RouteKey
+	})
+	return upsertTraffic(db, RelayURLHour{}.TableName(), "route_key", &batch)
+}
+
+func upsertTraffic(db *gorm.DB, table, dimension string, rows any) error {
 	values := make(map[string]any, len(trafficColumns))
 	for _, col := range trafficColumns {
 		increment := "excluded." + col
 		if db.Dialector.Name() == "mysql" {
 			increment = "VALUES(" + col + ")"
 		}
-		values[col] = gorm.Expr("relay_traffic_hours." + col + " + " + increment)
+		values[col] = gorm.Expr(table + "." + col + " + " + increment)
 	}
 	return db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "bucket_ts"}, {Name: "user_id"}, {Name: "session_tag"}},
+		Columns:   []clause.Column{{Name: "bucket_ts"}, {Name: "user_id"}, {Name: dimension}},
 		DoUpdates: clause.Assignments(values),
-	}).CreateInBatches(&batch, 50).Error
+	}).CreateInBatches(rows, 50).Error
 }
 
 const trafficBufferLimit = 8192
@@ -104,19 +150,21 @@ const trafficBufferLimit = 8192
 type trafficRecorder struct {
 	mu      sync.Mutex
 	rows    map[RelayTrafficKey]RelayTrafficTotals
+	routes  map[RelayURLKey]RelayTrafficTotals
 	dropped int64
 	db      *gorm.DB
+	pages   relayPageCache
 }
 
 var activeTraffic atomic.Pointer[trafficRecorder]
 
 func StartTrafficRecorder() func() {
-	r := &trafficRecorder{rows: make(map[RelayTrafficKey]RelayTrafficTotals), db: DB}
+	r := &trafficRecorder{rows: make(map[RelayTrafficKey]RelayTrafficTotals), routes: make(map[RelayURLKey]RelayTrafficTotals), db: DB}
 	stop, done := make(chan struct{}), make(chan struct{})
 	activeTraffic.Store(r)
 	go func() {
 		defer close(done)
-		tick := time.NewTicker(2 * time.Second)
+		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		var nextCleanup time.Time
 		for {
@@ -128,6 +176,9 @@ func StartTrafficRecorder() func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					if err := r.db.WithContext(ctx).Where("bucket_ts < ?", now.Add(-32*24*time.Hour).Unix()).Delete(&RelayTrafficHour{}).Error; err != nil {
 						common.SysError("relay traffic retention cleanup failed")
+					}
+					if err := r.db.WithContext(ctx).Where("bucket_ts < ?", now.Add(-32*24*time.Hour).Unix()).Delete(&RelayURLHour{}).Error; err != nil {
+						common.SysError("relay URL retention cleanup failed")
 					}
 					cancel()
 				}
@@ -161,11 +212,17 @@ func RecordRelayTraffic(t *common.Traffic, failed bool) {
 	}
 	r.mu.Lock()
 	sum, exists := r.rows[key]
-	if !exists && len(r.rows) >= trafficBufferLimit {
+	route := RelayURLKey{BucketTs: key.BucketTs, UserID: key.UserID, Route: t.Route, AccessURL: t.AccessURL}
+	urlSum, known := r.routes[route]
+	if (!exists && len(r.rows) >= trafficBufferLimit) || (!known && len(r.routes) >= trafficBufferLimit) {
 		r.dropped++
 	} else {
 		sum.add(row)
 		r.rows[key] = sum
+		if route.Route != "" {
+			urlSum.add(row)
+			r.routes[route] = urlSum
+		}
 	}
 	r.mu.Unlock()
 }
@@ -173,6 +230,8 @@ func RecordRelayTraffic(t *common.Traffic, failed bool) {
 func (r *trafficRecorder) flush() {
 	r.mu.Lock()
 	rows, dropped := r.rows, r.dropped
+	routes := r.routes
+	r.routes = make(map[RelayURLKey]RelayTrafficTotals)
 	r.rows, r.dropped = make(map[RelayTrafficKey]RelayTrafficTotals), 0
 	r.mu.Unlock()
 	if dropped > 0 {
@@ -190,9 +249,14 @@ func (r *trafficRecorder) flush() {
 	if err := saveTraffic(r.db.WithContext(ctx), batch); err != nil {
 		common.SysError(fmt.Sprintf("relay traffic flush failed for %d aggregates", len(batch)))
 	}
+	if err := saveURLTraffic(r.db.WithContext(ctx), routes); err != nil {
+		common.SysError(fmt.Sprintf("relay URL traffic flush failed for %d aggregates", len(routes)))
+	}
 }
 
 type RelayTrafficGroup struct {
+	AccessURL          string `json:"access_url,omitempty"`
+	Route              string `json:"route,omitempty"`
 	UserID             int    `json:"user_id"`
 	Username           string `json:"username"`
 	SessionTag         string `json:"session_tag"`
@@ -209,25 +273,89 @@ type RelayTrafficPage struct {
 const TrafficPageSize = 20
 
 type RelayTrafficQuery struct {
-	Hours, Page, UserID int
-	Group, Username     string
+	Hours, Page, UserID        int
+	Group, Username, AccessURL string
 }
 
 func (q RelayTrafficQuery) Valid() bool {
 	return (q.Hours == 1 || q.Hours == 24 || q.Hours == 168 || q.Hours == 720) && q.Page >= 1 && q.Page <= 10000 &&
-		q.UserID >= 0 && (q.Group == "user" || q.Group == "session") && len(q.Username) <= 128
+		q.UserID >= 0 && (q.Group == "user" || q.Group == "session" || q.Group == "url" || q.Group == "route") && len(q.Username) <= 128 &&
+		(q.AccessURL == "" || q.Group == "route" && len(q.AccessURL) <= 272)
 }
 
 func GetRelayTraffic(ctx context.Context, q RelayTrafficQuery) (*RelayTrafficPage, error) {
 	if !q.Valid() {
 		return nil, fmt.Errorf("invalid relay traffic query")
 	}
+	if recorder := activeTraffic.Load(); recorder != nil && recorder.db == DB {
+		return recorder.pages.read(ctx, q, time.Now().Unix(), queryRelayTraffic)
+	}
+	return queryRelayTraffic(ctx, q)
+}
+
+// All viewers of the same filter share a single aggregate query per second.
+// Bound memory and never hold the recording lock while waiting for SQL.
+type relayPageCache struct {
+	mu     sync.Mutex
+	second int64
+	pages  map[RelayTrafficQuery]*relayPageResult
+}
+
+type relayPageResult struct {
+	ready chan struct{}
+	data  *RelayTrafficPage
+	err   error
+}
+
+func (c *relayPageCache) read(ctx context.Context, q RelayTrafficQuery, second int64, load func(context.Context, RelayTrafficQuery) (*RelayTrafficPage, error)) (*RelayTrafficPage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if c.second != second || c.pages == nil {
+		c.second = second
+		c.pages = make(map[RelayTrafficQuery]*relayPageResult)
+	}
+	if existing := c.pages[q]; existing != nil {
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-existing.ready:
+			return existing.data, existing.err
+		}
+	}
+	if len(c.pages) >= 128 {
+		c.mu.Unlock()
+		return load(ctx, q)
+	}
+	entry := &relayPageResult{ready: make(chan struct{})}
+	c.pages[q] = entry
+	c.mu.Unlock()
+	entry.data, entry.err = load(ctx, q)
+	c.mu.Lock()
+	if entry.err != nil && c.pages[q] == entry {
+		delete(c.pages, q)
+	}
+	close(entry.ready)
+	c.mu.Unlock()
+	return entry.data, entry.err
+}
+
+func queryRelayTraffic(ctx context.Context, q RelayTrafficQuery) (*RelayTrafficPage, error) {
 	now := time.Now()
 	res := &RelayTrafficPage{Since: now.Truncate(time.Hour).Add(-time.Duration(q.Hours-1) * time.Hour).Unix(), Until: now.Unix(), Items: []RelayTrafficGroup{}}
 	db := DB.WithContext(ctx)
-	query := db.Model(&RelayTrafficHour{}).Where("bucket_ts >= ? AND bucket_ts <= ?", res.Since, res.Until)
+	var table any = &RelayTrafficHour{}
+	if q.Group == "url" || q.Group == "route" {
+		table = &RelayURLHour{}
+	}
+	query := db.Model(table).Where("bucket_ts >= ? AND bucket_ts <= ?", res.Since, res.Until)
 	if q.UserID > 0 {
 		query = query.Where("user_id = ?", q.UserID)
+	}
+	if q.AccessURL != "" {
+		query = query.Where("access_url = ?", q.AccessURL)
 	}
 	if q.Username != "" {
 		query = query.Where("user_id IN (?)", db.Model(&User{}).Select("id").Where("username = ?", q.Username))
@@ -246,6 +374,10 @@ func GetRelayTraffic(ctx context.Context, q RelayTrafficQuery) (*RelayTrafficPag
 	group := "user_id"
 	if q.Group == "session" {
 		group += ", session_tag"
+	} else if q.Group == "url" {
+		group = "access_url"
+	} else if q.Group == "route" {
+		group = "route"
 	}
 	if err := query.Select(group + ", " + columns).Group(group).
 		Order("SUM(client_in + client_out + upstream_in + upstream_out) DESC, " + group).
@@ -255,6 +387,9 @@ func GetRelayTraffic(ctx context.Context, q RelayTrafficQuery) (*RelayTrafficPag
 	if len(res.Items) > TrafficPageSize {
 		res.HasMore = true
 		res.Items = res.Items[:TrafficPageSize]
+	}
+	if q.Group == "url" || q.Group == "route" {
+		return res, nil
 	}
 	ids := make([]int, 0, len(res.Items))
 	for _, item := range res.Items {

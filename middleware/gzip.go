@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/responsefiles"
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -35,6 +36,14 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			maxMB = 32
 		}
 		maxBytes := int64(maxMB) << 20
+		if c.Request.Method == http.MethodPost && (c.Request.URL.Path == "/v1/files" || c.Request.URL.Path == "/files") {
+			// The media limit excludes multipart framing. Keep a smaller
+			// administrator-configured limit, including after decompression.
+			maxBytes = responsefiles.MaxRequestSize
+			if constant.MaxRequestBodyMB > 0 {
+				maxBytes = min(maxBytes, int64(constant.MaxRequestBodyMB)<<20)
+			}
+		}
 
 		origBody := c.Request.Body
 		wrapMaxBytes := func(body io.ReadCloser) io.ReadCloser {

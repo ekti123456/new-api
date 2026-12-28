@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/responsefiles"
 	"github.com/QuantumNous/new-api/model"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -31,6 +32,7 @@ import (
 type ModelRequest struct {
 	Model string `json:"model"`
 	Group string `json:"group,omitempty"`
+	files []responsefiles.Reference
 }
 
 func Distribute() func(c *gin.Context) {
@@ -54,7 +56,11 @@ func Distribute() func(c *gin.Context) {
 			return
 		}
 		usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-		rootSession := relaychannel.ResolveCodexRootSessionForDistribution(c)
+		filesRequest := model.IsResponseFilesPath(c.Request.URL.Path)
+		var rootSession relaychannel.CodexRootSessionResolution
+		if !filesRequest {
+			rootSession = relaychannel.ResolveCodexRootSessionForDistribution(c)
+		}
 		if flow := common.RequestTraffic(c); flow != nil && rootSession.Resolved && rootSession.SessionID != "" {
 			flow.SetSession(flow.UserID, c.GetInt("token_id"), rootSession.SessionID)
 		}
@@ -94,7 +100,7 @@ func Distribute() func(c *gin.Context) {
 		// Ordinary user conversations retain channel/key affinity. Background
 		// requests carry their original graph to Codex2API without consulting,
 		// waiting for, or rewriting a local main-session/turn/prefix binding.
-		if !backgroundForward {
+		if !backgroundForward && !filesRequest {
 			var rootErr error
 			rootSession, rootErr = resolveCodexUserRootRoute(c, rootSession)
 			if rootErr != nil {
@@ -140,6 +146,16 @@ func Distribute() func(c *gin.Context) {
 					return
 				}
 			}
+		}
+		if dest, group, problem := responseFileChannel(c, modelRequest); problem != nil {
+			abortWithOpenAiMessage(c, problem.Status, problem.Message, types.ErrorCode(problem.Code))
+			return
+		} else if dest != nil {
+			if rootChannel != nil && rootChannel.Id != dest.Id {
+				abortWithOpenAiMessage(c, http.StatusConflict, "File project differs from conversation project", types.ErrorCodeAccessDenied)
+				return
+			}
+			rootChannel, rootSelectedGroup, rootBindingFound = dest, group, true
 		}
 		if pinned, group, pinErr := responsesWSChannelPin(c, modelRequest.Model); pinErr != nil {
 			abortWithOpenAiMessage(c, http.StatusForbidden, pinErr.Error(), types.ErrorCodeAccessDenied)
@@ -349,7 +365,7 @@ func Distribute() func(c *gin.Context) {
 				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, setupErr.Error(), types.ErrorCodeModelNotFound)
 				return
 			}
-			if !backgroundForward {
+			if !backgroundForward && !filesRequest {
 				bindingChanged, bindingClaimed, bindingErr := claimProvisionalCodexRootChannelBinding(c, rootSession, modelRequest.Model)
 				if bindingErr != nil {
 					logCodexPassiveRouteFailure(c, "root_claim", modelRequest.Model, rootSession, bindingErr)
@@ -380,7 +396,7 @@ func Distribute() func(c *gin.Context) {
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
-			if !backgroundForward {
+			if !backgroundForward && !filesRequest {
 				recordCodexRootChannelBinding(c, rootSession, modelRequest.Model)
 				recordCodexTurnRootBinding(c, rootSession, modelRequest.Model)
 				recordCodexThreadRootBinding(c, rootSession, modelRequest.Model)
@@ -453,10 +469,15 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	}
 	c.Request.Body = io.NopCloser(storage)
 
-	return &ModelRequest{
-		Model: model,
-		Group: group,
-	}, nil
+	req := &ModelRequest{Model: model, Group: group}
+	if path := strings.TrimSuffix(c.Request.URL.Path, "/"); path == "/v1/responses" || path == "/v1/responses/compact" || c.GetBool("responses_websocket") {
+		refs, issue := responsefiles.References(requestBody)
+		if issue != nil {
+			return nil, issue
+		}
+		req.files = refs
+	}
+	return req, nil
 }
 
 func getJSONStringValue(result gjson.Result, field string) (string, error) {
@@ -470,6 +491,9 @@ func getJSONStringValue(result gjson.Result, field string) (string, error) {
 }
 
 func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
+	if model.IsResponseFilesPath(c.Request.URL.Path) && (c.Request.Method == http.MethodPost || c.Request.Method == http.MethodDelete) {
+		return &ModelRequest{Model: responsefiles.Model}, true, nil
+	}
 	if c.GetString("expected_task_plugin_key") != "" {
 		return &ModelRequest{Model: c.GetString("resolved_task_model")}, true, nil
 	}
@@ -571,6 +595,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
+		modelRequest.files = req.files
 		modelRequest.Model = req.Model
 	}
 	if strings.HasPrefix(c.Request.URL.Path, "/v1/realtime") {
@@ -745,6 +770,10 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		}
 	}
 
+	key, index, pinned, fileErr := checkFileChannel(c, channel, key, index, pinned)
+	if fileErr != nil {
+		return fileErr
+	}
 	var newAPIError *types.NewAPIError
 	if !pinned {
 		if rawFallback, found := c.Get(codexFallbackChannelKeyContextKey); found {
@@ -771,6 +800,9 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, channel.ChannelInfo.IsMultiKey)
 	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, index)
 	// c.Request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", key))
+	if model.IsResponseFilesPath(c.Request.URL.Path) {
+		common.SetContextKey(c, constant.ContextKeyResponseFileProject, fileProjectHash(channel, key))
+	}
 	common.SetContextKey(c, constant.ContextKeyChannelKey, key)
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, channel.GetBaseURL())
 

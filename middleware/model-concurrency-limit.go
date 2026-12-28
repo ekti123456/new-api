@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting"
@@ -342,6 +343,11 @@ func codexProtectedUserConcurrency(c *gin.Context) bool {
 }
 
 func codexUserConcurrencyPolicy(c *gin.Context) (bool, bool) {
+	if c != nil && c.Request != nil && model.IsResponseFilesPath(c.Request.URL.Path) {
+		// No conversation or background turn to classify in a multipart upload.
+		// The normal user concurrency limit still applies.
+		return false, false
+	}
 	if c == nil {
 		return false, false
 	}

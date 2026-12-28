@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -195,6 +196,38 @@ func TestRelayErrorHandlerKeepsSessionModelUnavailableMessage(test *testing.T) {
 	require.Equal(test, message, requestError.Error())
 	require.Equal(test, types.ErrorCode("session_model_unavailable"), requestError.GetErrorCode())
 	require.True(test, types.IsSkipRetryError(requestError))
+}
+
+func TestCodexSessionOwnerConflictPreservesOnlyTerminalStatus(t *testing.T) {
+	for _, tc := range []struct {
+		code         string
+		status, want int
+		stop         bool
+	}{
+		{"codex_session_continuity_owner_conflict", 400, 400, true},
+		{"codex_session_failover_context_required", 400, 400, true},
+		{"session_creation_limit_exceeded", 400, 400, true},
+		{"account_session_capacity_exceeded", 400, 400, true},
+		{"native_compaction_required", 400, 400, true},
+		{"codex_session_failover_context_required", 503, 503, false},
+		{"session_creation_limit_exceeded", 503, 503, false},
+		{"codex_session_continuity_ownership_unavailable", 503, 503, false},
+		{"codex_session_continuity_owner_conflict", 503, 503, false},
+		{"invalid_request", 400, 503, false},
+	} {
+		t.Run(fmt.Sprintf("%s_%d", tc.code, tc.status), func(t *testing.T) {
+			body, err := common.Marshal(gin.H{"error": gin.H{"message": "test", "code": tc.code, "type": "invalid_request_error"}})
+			require.NoError(t, err)
+			resp := &http.Response{StatusCode: tc.status, Body: io.NopCloser(bytes.NewReader(body))}
+			failure := RelayErrorHandler(t.Context(), resp, false)
+			require.NotNil(t, failure)
+			assert.Equal(t, tc.stop, types.IsSkipRetryError(failure))
+			ResetStatusCode(failure, `{"400":"503"}`)
+			assert.Equal(t, tc.want, failure.StatusCode)
+			c, _ := gin.CreateTestContext(nil)
+			assert.Equal(t, !tc.stop, ShouldRetryRelayError(c, failure, 2))
+		})
+	}
 }
 
 func TestNativeCompactionRejectionCannotBecomeRetryableServerError(t *testing.T) {

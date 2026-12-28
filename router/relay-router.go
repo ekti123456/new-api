@@ -162,11 +162,17 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatOpenAI)
 		})
 
+		httpRouter.POST("/files", controller.RelayResponseFiles)
+		httpRouter.DELETE("/files/:id", controller.RelayResponseFiles)
+		files := router.Group("", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.TokenAuth(),
+			middleware.SpecifiedModelRPMRateLimit(), middleware.ModelRequestRateLimit(), middleware.ModelRequestConcurrencyLimit(), middleware.Distribute())
+		files.POST("/files", controller.RelayResponseFiles)
+		files.DELETE("/files/:id", controller.RelayResponseFiles)
+
 		// not implemented
 		httpRouter.POST("/images/variations", controller.RelayNotImplemented)
 		httpRouter.GET("/files", controller.RelayNotImplemented)
-		httpRouter.POST("/files", controller.RelayNotImplemented)
-		httpRouter.DELETE("/files/:id", controller.RelayNotImplemented)
+
 		httpRouter.GET("/files/:id", controller.RelayNotImplemented)
 		httpRouter.GET("/files/:id/content", controller.RelayNotImplemented)
 		httpRouter.POST("/fine-tunes", controller.RelayNotImplemented)

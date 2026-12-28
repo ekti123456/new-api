@@ -3,9 +3,11 @@ package constant
 type ContextKey string
 
 const (
-	ContextKeyTokenCountMeta  ContextKey = "token_count_meta"
-	ContextKeyPromptTokens    ContextKey = "prompt_tokens"
-	ContextKeyEstimatedTokens ContextKey = "estimated_tokens"
+	ContextKeyResponseFile        ContextKey = "response_file_binding"
+	ContextKeyResponseFileProject ContextKey = "response_file_project_hash"
+	ContextKeyTokenCountMeta      ContextKey = "token_count_meta"
+	ContextKeyPromptTokens        ContextKey = "prompt_tokens"
+	ContextKeyEstimatedTokens     ContextKey = "estimated_tokens"
 
 	ContextKeyOriginalModel    ContextKey = "original_model"
 	ContextKeyRequestStartTime ContextKey = "request_start_time"
