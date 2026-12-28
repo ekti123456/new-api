@@ -16,8 +16,8 @@ go build -trimpath -o image-relay ./cmd/image-relay
 ## 范围
 
 - 仅绑定 IPv4 回环地址，校验本机 Host 和访问来源。目标是启动时给出的单个 HTTPS 源站。不会跟随上游重定向，也不会从系统读取代理地址。
-- 只允许 `POST /v1/responses`、`POST /v1/responses/compact`、`GET /v1/models` 和 `GET /v1/responses` 的 WebSocket 升级。请求必须携带正常的 Bearer 认证。浏览器跨站请求、其他接口和 Cookie 不会被转发。
-- 只对有明确长度、无额外 Content-Encoding、大小在 4 KiB 到 48 MiB 之间的 Responses POST 尝试复用，同时最多缓冲两个请求。其余合法请求按原方式转发。WS 目前沿用原生续接，客户端到网关这段不会改写 WS 帧。
+- 只允许 `POST /v1/responses`、`POST /v1/responses/compact`、`POST /v1/files`、`DELETE /v1/files/:id`（含 `/files` 别名）、`GET /v1/models` 和 `GET /v1/responses` 的 WebSocket 升级。请求必须携带正常的 Bearer 认证。浏览器跨站请求、其他接口和 Cookie 不会被转发。
+- 只对有明确长度、无额外 Content-Encoding、大小在 4 KiB 到 48 MiB 之间的 Responses POST 尝试复用，同时最多缓冲两个请求。其余合法请求按原方式转发。文件上传保留原 multipart 边界并流式转发，不使用图片引用。WS 目前沿用原生续接，客户端到网关这段不会改写 WS 帧。
 - 需要明确的 `Session-Id`、`Session_id` 或 `Thread-Id`。进程内最多保存 8,192 条图片摘要和随机回执，15 分钟有效。停止进程即丢弃这些信息。适配器不缓存图片原件、不保存密钥、不记录请求和响应正文。
 - 保留现有请求 ID、会话、审批和模型设置。第一张图片仍须正常上传，首次成功确认后才可复用。
 

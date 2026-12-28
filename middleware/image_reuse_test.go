@@ -196,3 +196,24 @@ func TestImageAdmissionHonorsUploadAndExpansionLimits(t *testing.T) {
 	require.Equal(t, 200, send(bytes.NewReader(plan.Wire()), 4).Code)
 	require.Equal(t, 2, dispatches)
 }
+
+func TestTrafficOriginAndEndpointOmitIdentifiers(t *testing.T) {
+	r := gin.New()
+	var route, origin string
+	r.Use(RelayTraffic())
+	r.DELETE("/v1/files/:id", func(c *gin.Context) {
+		tr := common.RequestTraffic(c)
+		route, origin = tr.Route, tr.AccessURL
+		c.Status(204)
+	})
+	req := httptest.NewRequest("DELETE", "/v1/files/file-identifiable?query=private", nil)
+	req.Host = "Gateway.Example:8080"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	require.Equal(t, "https://gateway.example:8080", origin)
+	require.Equal(t, "DELETE /v1/files/:id", route)
+	for _, bad := range []string{"test@host", "a.example/path", "a.example?query=secret", "example#fragment", strings.Repeat("x", 280)} {
+		req.Host = bad
+		require.Empty(t, common.TrafficOrigin(req))
+	}
+}

@@ -31,7 +31,7 @@ func TestRelayTrafficPerWebSocketTurn(t *testing.T) {
 			sent.Add(int64(len(out)))
 		}
 	})
-	require.NoError(t, model.DB.AutoMigrate(&model.RelayTrafficHour{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.RelayTrafficHour{}, &model.RelayURLHour{}))
 	stop := sync.OnceFunc(model.StartTrafficRecorder())
 	defer stop()
 	var upload, download int64
@@ -57,6 +57,11 @@ func TestRelayTrafficPerWebSocketTurn(t *testing.T) {
 	require.Equal(t, download, q.Totals.ClientOut)
 	require.Equal(t, received.Load(), q.Totals.UpstreamOut)
 	require.Equal(t, sent.Load(), q.Totals.UpstreamIn)
+	routes, err := model.GetRelayTraffic(t.Context(), model.RelayTrafficQuery{Hours: 24, Page: 1, Group: "route", UserID: fixture.user.Id})
+	require.NoError(t, err)
+	require.Len(t, routes.Items, 1)
+	require.Equal(t, "WS /v1/responses", routes.Items[0].Route)
+	require.Equal(t, q.Totals, routes.Totals)
 	t.Logf("WS frame totals client_in=%d upstream_out=%d upstream_in=%d client_out=%d", upload, received.Load(), sent.Load(), download)
 }
 

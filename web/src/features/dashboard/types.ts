@@ -405,7 +405,8 @@ export interface FAQItem {
 export type RelayTrafficQuery = {
   hours: 1 | 24 | 168 | 720
   page: number
-  group: 'user' | 'session'
+  group: 'user' | 'session' | 'url' | 'route'
+  access_url?: string
   user_id?: number
   username?: string
 }
@@ -427,6 +428,8 @@ export type RelayTrafficTotals = {
 }
 
 export type RelayTrafficItem = RelayTrafficTotals & {
+  route?: string
+  access_url?: string
   user_id: number
   username: string
   session_tag: string

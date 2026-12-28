@@ -112,3 +112,29 @@ export type SystemInstanceDeleteResponse = {
     deleted_count: number
   }
 }
+
+export type InstanceNetworkPolicy = {
+  node_name: string
+  limit_bytes: number
+  carry_bytes: number
+  alert_percent: number
+  reset_day: number
+  direction: 'both' | 'inbound' | 'outbound'
+}
+
+export type InstanceNetwork = InstanceNetworkPolicy & {
+  interfaces: string
+  sampled_at_ms: number
+  total_in: number
+  total_out: number
+  in_per_second: number
+  out_per_second: number
+  rate_ready: boolean
+  cycle_start: number
+  cycle_in: number
+  cycle_out: number
+  used_bytes: number
+  alert_level: 0 | 1 | 2
+  stale: boolean
+  next_reset: number
+}

@@ -15,7 +15,7 @@ import (
 func RelayTraffic() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.FullPath()
-		if !strings.HasPrefix(path, "/v1/") || (c.Request.Method == http.MethodGet && (path == "/v1/responses" || path == "/v1/realtime")) {
+		if (!strings.HasPrefix(path, "/v1/") && path != "/files" && path != "/files/:id") || (c.Request.Method == http.MethodGet && (path == "/v1/responses" || path == "/v1/realtime")) {
 			c.Next()
 			return
 		}

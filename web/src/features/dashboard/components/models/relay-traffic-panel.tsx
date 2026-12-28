@@ -55,7 +55,9 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
   const [hours, setHours] = useState<RelayTrafficQuery['hours']>(24)
   const [group, setGroup] = useState<RelayTrafficQuery['group']>('user')
   const [filter, setFilter] = useState<{ id: number; name: string }>()
-  const [images, setImages] = useState(false)
+  const [origin, setOrigin] = useState<string>()
+  const [view, setView] = useState<'traffic' | 'detail' | 'images'>('traffic')
+  const images = view === 'images'
   const [page, setPage] = useState(1)
   const params: RelayTrafficQuery = {
     hours,
@@ -63,12 +65,14 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
     page,
     username,
     user_id: filter?.id,
+    access_url: origin,
   }
   const query = useQuery({
     queryKey: ['dashboard-relay-traffic', params],
     queryFn: () => getRelayTraffic(params),
-    staleTime: 15_000,
-    refetchInterval: 60_000,
+    staleTime: 900,
+    refetchInterval: 1000,
+    refetchIntervalInBackground: false,
     retry: false,
   })
   const data = query.data
@@ -79,36 +83,101 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
     [168, t('7 days')],
     [720, t('30 days')],
   ] as const
-  function chooseGroup(
-    next: RelayTrafficQuery['group'],
-    item?: RelayTrafficItem
-  ) {
+  const choices = [
+    ['user', t('By user')],
+    ['session', t('By session')],
+    ['url', t('By URL')],
+    ['route', t('By endpoint')],
+  ] as const
+  const firstColumn = {
+    user: t('User'),
+    session: t('Session'),
+    url: t('Access URL'),
+    route: t('Endpoint'),
+  }[group]
+  function chooseGroup(next: RelayTrafficQuery['group']) {
+    setOrigin(undefined)
+    if (next === 'user') setFilter(undefined)
     setGroup(next)
-    setFilter(item ? { id: item.user_id, name: groupName(item) } : undefined)
     setPage(1)
   }
-  const headings: Column[] = [
+  function drill(item: RelayTrafficItem) {
+    if (group === 'user') {
+      setFilter({ id: item.user_id, name: groupName(item) })
+      setGroup('session')
+    }
+    if (group === 'url' && item.access_url) {
+      setOrigin(item.access_url)
+      setGroup('route')
+    }
+    setPage(1)
+  }
+  function canDrill(item: RelayTrafficItem) {
+    return group === 'user' || (group === 'url' && Boolean(item.access_url))
+  }
+  function rowTitle(item: RelayTrafficItem) {
+    if (group === 'session') {
+      return (
+        <div className='flex items-center gap-2'>
+          {!filter && (
+            <span className='max-w-32 truncate'>{groupName(item)}</span>
+          )}
+          <span title={item.session_tag} className='font-mono'>
+            {item.session_tag.slice(0, 12) || t('Unattributed')}
+          </span>
+        </div>
+      )
+    }
+    if (group === 'route') {
+      return (
+        <span className='block max-w-72 font-mono text-sm break-all whitespace-normal'>
+          {item.route}
+        </span>
+      )
+    }
+    if (group === 'url' && !item.access_url) return t('Unknown')
+    const name = group === 'user' ? groupName(item) : item.access_url
+    return (
+      <button
+        type='button'
+        title={group === 'user' ? `#${item.user_id}` : name}
+        className='text-primary max-w-64 cursor-pointer truncate rounded-sm align-middle hover:underline'
+      >
+        {name}
+      </button>
+    )
+  }
+  const summary: Column[] = [
     { label: t('Total traffic'), value: total },
     { label: t('Inbound traffic'), value: (r) => r.client_in + r.upstream_in },
     {
       label: t('Outbound traffic'),
       value: (r) => r.upstream_out + r.client_out,
     },
-    { label: t('Compression savings'), value: (r) => r.compression_saved },
-    {
-      label: t('Reuse savings'),
-      value: (r) => r.upload_saved + r.forward_saved,
-    },
   ]
+  const headings: Column[] = images
+    ? [
+        { label: t('Inline images'), value: (r) => r.image_bytes },
+        { label: t('Compression savings'), value: (r) => r.compression_saved },
+        {
+          label: t('Reuse savings'),
+          value: (r) => r.upload_saved + r.forward_saved,
+        },
+      ]
+    : summary
   const trafficColumns: Column[] = [
     { label: t('Requests'), value: (r) => r.requests, count: true },
+    summary[1],
+    summary[2],
+    summary[0],
+  ]
+  const detailColumns: Column[] = [
     { label: t('WS turns'), value: (r) => r.ws_requests, count: true },
     { label: t('Failed'), value: (r) => r.failures, count: true },
     { label: t('Client upload'), value: (r) => r.client_in },
     { label: t('Sent upstream'), value: (r) => r.upstream_out },
     { label: t('From upstream'), value: (r) => r.upstream_in },
     { label: t('Client download'), value: (r) => r.client_out },
-    { label: t('Total traffic'), value: total },
   ]
   const imageColumns: Column[] = [
     { label: t('Inline images'), value: (r) => r.image_bytes },
@@ -118,7 +187,11 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
     { label: t('Reused images'), value: (r) => r.reused, count: true },
     { label: t('Cache misses'), value: (r) => r.misses, count: true },
   ]
-  const columns = images ? imageColumns : trafficColumns
+  const columns = {
+    traffic: trafficColumns,
+    detail: detailColumns,
+    images: imageColumns,
+  }[view]
   const range =
     data &&
     [data.since, data.until]
@@ -158,31 +231,28 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
             variant='ghost'
             size='icon-sm'
             type='button'
-            disabled={query.isFetching}
+            disabled={query.isPending}
             aria-label={t('Refresh')}
             onClick={() => void query.refetch()}
           >
             <RefreshCw
-              className={cn('size-3.5', query.isFetching && 'animate-spin')}
+              className={cn('size-3.5', query.isPending && 'animate-spin')}
             />
           </Button>
         </div>
       </div>
-      <div className='grid grid-cols-2 gap-3 border-b px-4 py-4 sm:grid-cols-3 sm:px-5 lg:grid-cols-5'>
+      <div className='grid grid-cols-3 gap-3 border-b px-4 py-4 sm:px-5'>
         {headings.map(({ label, value }, i) => (
-          <div
-            key={label}
-            className={cn('space-y-1', i === 0 && 'col-span-2 sm:col-span-1')}
-          >
-            <div className='text-muted-foreground text-xs font-medium'>
+          <div key={label} className='space-y-1'>
+            <div className='text-muted-foreground text-sm font-medium'>
               {label}
             </div>
             {stats ? (
               <div
                 title={`${value(stats).toLocaleString(locale)} B`}
                 className={cn(
-                  'text-lg font-semibold tracking-tight tabular-nums',
-                  i >= 3 && value(stats) > 0 && 'text-success'
+                  'text-base sm:text-xl font-semibold tracking-tight tabular-nums',
+                  images && i > 0 && value(stats) > 0 && 'text-success'
                 )}
               >
                 {formatBytes(value(stats), locale)}
@@ -196,60 +266,67 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
         ))}
       </div>
       <div className='flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-5'>
-        <div className='flex min-w-0 items-center gap-1'>
-          {filter ? (
+        <div className='flex min-w-0 flex-wrap items-center gap-1'>
+          {(filter || origin) && (
             <>
               <Button
                 type='button'
                 size='sm'
                 variant='outline'
-                onClick={() => chooseGroup('user')}
+                onClick={() => chooseGroup(origin ? 'url' : 'user')}
               >
                 {t('Back')}
               </Button>
-              <span className='ms-1 truncate text-sm font-medium'>
-                {filter.name}
+              <span
+                className='mx-1 max-w-52 truncate text-sm font-medium'
+                title={origin || filter?.name}
+              >
+                {origin || filter?.name}
               </span>
             </>
-          ) : (
-            <>
-              <Button
-                type='button'
-                size='sm'
-                variant={group === 'user' ? 'secondary' : 'ghost'}
-                aria-pressed={group === 'user'}
-                onClick={() => chooseGroup('user')}
-              >
-                {t('By user')}
-              </Button>
-              <Button
-                type='button'
-                size='sm'
-                variant={group === 'session' ? 'secondary' : 'ghost'}
-                aria-pressed={group === 'session'}
-                onClick={() => chooseGroup('session')}
-              >
-                {t('By session')}
-              </Button>
-            </>
           )}
+          {!origin &&
+            choices.map(
+              ([value, label]) =>
+                !(filter && value === 'user') && (
+                  <Button
+                    key={value}
+                    size='sm'
+                    type='button'
+                    variant={group === value ? 'secondary' : 'ghost'}
+                    aria-pressed={group === value}
+                    onClick={() => chooseGroup(value)}
+                  >
+                    {label}
+                  </Button>
+                )
+            )}
         </div>
         <div className='flex items-center gap-1'>
           <Button
             type='button'
             size='sm'
-            variant={!images ? 'secondary' : 'ghost'}
-            aria-pressed={!images}
-            onClick={() => setImages(false)}
+            variant={view === 'traffic' ? 'secondary' : 'ghost'}
+            aria-pressed={view === 'traffic'}
+            onClick={() => setView('traffic')}
           >
             {t('Traffic')}
           </Button>
           <Button
             type='button'
             size='sm'
+            variant={view === 'detail' ? 'secondary' : 'ghost'}
+            aria-pressed={view === 'detail'}
+            onClick={() => setView('detail')}
+          >
+            {t('Transfer details')}
+          </Button>
+          <Button
+            type='button'
+            size='sm'
             variant={images ? 'secondary' : 'ghost'}
             aria-pressed={images}
-            onClick={() => setImages(true)}
+            onClick={() => setView('images')}
           >
             {t('Image savings')}
           </Button>
@@ -271,14 +348,14 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
       )}
       {!!data?.items.length && (
         <div className='overflow-x-auto'>
-          <table className='w-full text-right text-xs whitespace-nowrap tabular-nums max-md:block'>
+          <table className='w-full text-right text-sm whitespace-nowrap tabular-nums max-md:block'>
             <thead className='bg-muted/50 text-muted-foreground border-y max-md:sr-only'>
               <tr>
                 <th
                   scope='col'
                   className='py-2 ps-5 pe-3 text-start font-medium'
                 >
-                  {group === 'user' ? t('User') : t('Session')}
+                  {firstColumn}
                 </th>
                 {columns.map(({ label }) => (
                   <th
@@ -294,42 +371,23 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
             <tbody className='divide-y max-md:block max-md:border-t'>
               {data.items.map((item) => (
                 <tr
-                  key={`${item.user_id}/${item.session_tag}`}
+                  key={
+                    item.route ||
+                    item.access_url ||
+                    `${item.user_id}/${item.session_tag}`
+                  }
                   className={cn(
                     'max-md:grid max-md:grid-cols-2 max-md:gap-x-5 max-md:gap-y-2 max-md:px-4 max-md:py-3',
-                    group === 'user' &&
+                    canDrill(item) &&
                       'hover:bg-muted/50 cursor-pointer focus-within:bg-muted/50'
                   )}
-                  onClick={
-                    group === 'user'
-                      ? () => chooseGroup('session', item)
-                      : undefined
-                  }
+                  onClick={canDrill(item) ? () => drill(item) : undefined}
                 >
                   <th
                     scope='row'
                     className='text-start font-medium max-md:col-span-2 max-md:text-sm md:py-3 md:ps-5 md:pe-3'
                   >
-                    {group === 'user' ? (
-                      <button
-                        className='text-primary max-w-44 cursor-pointer truncate rounded-sm align-middle hover:underline'
-                        type='button'
-                        title={`#${item.user_id}`}
-                      >
-                        {groupName(item)}
-                      </button>
-                    ) : (
-                      <div className='flex items-center gap-2'>
-                        {!filter && (
-                          <span className='max-w-32 truncate'>
-                            {groupName(item)}
-                          </span>
-                        )}
-                        <span title={item.session_tag} className='font-mono'>
-                          {item.session_tag.slice(0, 12) || t('Unattributed')}
-                        </span>
-                      </div>
-                    )}
+                    {rowTitle(item)}
                   </th>
                   {columns.map(({ label, value, count }) => {
                     const n = value(item)
@@ -365,7 +423,7 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
             type='button'
             size='sm'
             variant='ghost'
-            disabled={page === 1 || query.isFetching}
+            disabled={page === 1 || query.isPending}
             onClick={() => setPage(page - 1)}
           >
             {t('Previous page')}
@@ -375,7 +433,7 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
             type='button'
             size='sm'
             variant='ghost'
-            disabled={!data?.has_more || query.isFetching}
+            disabled={!data?.has_more || query.isPending}
             onClick={() => setPage(page + 1)}
           >
             {t('Next page')}

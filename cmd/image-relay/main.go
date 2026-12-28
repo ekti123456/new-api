@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/internal/responsefiles"
 	"github.com/QuantumNous/new-api/pkg/imagewire"
 )
 
@@ -64,7 +65,16 @@ func relayHandler(local string, origin *url.URL, base http.RoundTripper) http.Ha
 			return
 		}
 		path := r.URL.Path
+		// Uploads keep their original multipart framing. Only delete a single
+		// validated ID. File list, content and arbitrary paths stay private.
+		files := path == "/v1/files" || path == "/files"
+		id, deletePath := strings.CutPrefix(path, "/v1/files/")
+		if !deletePath {
+			id, deletePath = strings.CutPrefix(path, "/files/")
+		}
 		allowed := r.Method == http.MethodPost && (path == "/v1/responses" || path == "/v1/responses/compact") ||
+			r.Method == http.MethodPost && files ||
+			r.Method == http.MethodDelete && deletePath && responsefiles.ValidID(id) ||
 			r.Method == http.MethodGet && (path == "/v1/models" || path == "/v1/responses" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket"))
 		if !allowed {
 			http.NotFound(w, r)

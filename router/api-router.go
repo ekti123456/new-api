@@ -339,6 +339,8 @@ func SetApiRouter(router *gin.Engine) {
 		systemInfoRoute.Use(middleware.RootAuth())
 		{
 			systemInfoRoute.GET("/instances", controller.ListSystemInstances)
+			systemInfoRoute.GET("/traffic", middleware.DisableCache(), controller.ListInstanceNetworks)
+			systemInfoRoute.PUT("/traffic", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.UpdateInstanceNetworkPolicy)
 			systemInfoRoute.GET("/responses-websocket", controller.GetResponsesWebSocketStats)
 			systemInfoRoute.DELETE("/stale-instances", controller.DeleteStaleSystemInstances)
 			systemInfoRoute.DELETE("/instances/:node_name", controller.DeleteStaleSystemInstance)

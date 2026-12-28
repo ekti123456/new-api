@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,4 +122,61 @@ func TestRelayRejectsOtherOriginsAndRoutes(t *testing.T) {
 		h.ServeHTTP(w, r)
 		require.Equal(t, tc.status, w.Code)
 	}
+}
+
+func TestLoopbackFilesStayOnTheOriginalGateway(t *testing.T) {
+	var calls atomic.Int64
+	body := bytes.Repeat([]byte("a"), 32768)
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		got, err := io.ReadAll(r.Body)
+		if err != nil || r.Header.Get("Authorization") != "Bearer local-fixture" || r.Header.Get(imagewire.Offer) != "" || r.Header.Get("Cookie") != "" {
+			w.WriteHeader(400)
+			return
+		}
+		if r.Method == "POST" && (r.Header.Get("Content-Type") != "multipart/form-data; boundary=local" || !bytes.Equal(got, body)) {
+			w.WriteHeader(422)
+			return
+		}
+		w.WriteHeader(200)
+		fmt.Fprint(w, r.URL.Path)
+	}))
+	defer up.Close()
+	origin, err := gateway(up.URL)
+	require.NoError(t, err)
+	local := httptest.NewUnstartedServer(nil)
+	local.Config.Handler = relayHandler(local.Listener.Addr().String(), origin, up.Client().Transport)
+	local.Start()
+	defer local.Close()
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"POST", "/v1/files", 200}, {"DELETE", "/v1/files/file-fixture", 200},
+		{"POST", "/files", 200}, {"DELETE", "/files/file-test", 200},
+		{"GET", "/v1/files", 404}, {"GET", "/v1/files/file-fixture/content", 404},
+		{"DELETE", "/v1/files/file-1/extra", 404}, {"DELETE", "/files/", 404}, {"DELETE", "/v1/files/..", 404},
+		{"POST", "/v1/files/file-1", 404}, {"DELETE", "/v1/files/a%2Fb", 403},
+	} {
+		req, err := http.NewRequest(tc.method, local.URL+tc.path, nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer local-fixture")
+		req.Header.Set("Cookie", "private=local")
+		req.Header.Set("Session-Id", "local")
+		if tc.method == "POST" {
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=local")
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			req.ContentLength = int64(len(body))
+		}
+		res, err := local.Client().Do(req)
+		require.NoError(t, err)
+		out, err := io.ReadAll(res.Body)
+		require.NoError(t, res.Body.Close())
+		require.NoError(t, err)
+		require.Equal(t, tc.status, res.StatusCode, tc.path)
+		if res.StatusCode == 200 {
+			require.Equal(t, tc.path, string(out))
+		}
+	}
+	require.Equal(t, int64(4), calls.Load())
 }

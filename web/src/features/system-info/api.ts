@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 
 import type {
+  InstanceNetwork,
+  InstanceNetworkPolicy,
   ResponsesWebSocketSnapshot,
   SystemInstanceDeleteResponse,
   SystemInstanceListResponse,
@@ -53,4 +55,28 @@ export async function deleteStaleSystemInstance(nodeName: string) {
     `/api/system-info/instances/${encodeURIComponent(nodeName)}`
   )
   return res.data
+}
+
+type NetworkReply<T> = { success: boolean; message?: string; data?: T }
+
+export async function listInstanceNetworks(signal?: AbortSignal) {
+  const { data } = await api.get<NetworkReply<InstanceNetwork[]>>(
+    '/api/system-info/traffic',
+    { signal, timeout: 4000 }
+  )
+  if (!data.success || !data.data) {
+    throw new Error(data.message)
+  }
+  return data.data
+}
+
+export async function updateNetworkPolicy(policy: InstanceNetworkPolicy) {
+  const { data } = await api.put<NetworkReply<InstanceNetwork>>(
+    '/api/system-info/traffic',
+    policy
+  )
+  if (!data.success || !data.data) {
+    throw new Error(data.message)
+  }
+  return data.data
 }

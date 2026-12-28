@@ -52,6 +52,8 @@ function fixture(q: RelayTrafficQuery): RelayTrafficData {
       {
         ...totals,
         username: q.page === 1 ? 'Alice' : 'Bob',
+        access_url: q.group === 'url' ? 'https://gateway.example' : undefined,
+        route: q.group === 'route' ? 'POST /v1/files' : undefined,
         user_id: 42,
         session_tag: q.group === 'session' ? 'aabbcc445566778899001122' : '',
       },
@@ -86,9 +88,9 @@ describe('Relay traffic panel', () => {
         username: 'team',
       })
     )
-    expect(screen.getByText('5.6 KB')).toBeVisible()
-    expect(screen.getByText('2 KB')).toBeVisible()
-    expect(screen.getByText('4.6 KB')).toBeVisible()
+    expect(screen.getAllByText('5.6 KB')).toHaveLength(2)
+    expect(screen.getAllByText('2 KB')).toHaveLength(2)
+    expect(screen.queryByText('4.6 KB')).not.toBeInTheDocument()
     expect(within(screen.getByRole('table')).getByText('7.6 KB')).toBeVisible()
     alice.focus()
     await user.keyboard('{Enter}')
@@ -97,6 +99,7 @@ describe('Relay traffic panel', () => {
       expect.objectContaining({ group: 'session', user_id: 42, page: 1 })
     )
     await user.click(screen.getByRole('button', { name: 'Image savings' }))
+    expect(screen.getByText('4.6 KB')).toBeVisible()
     const table = within(screen.getByRole('table'))
     expect(table.getByText('2.6 KB')).toBeVisible()
     expect(table.getByText('2 KB')).toBeVisible()
@@ -141,5 +144,36 @@ describe('Relay traffic panel', () => {
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(await screen.findByText('No data')).toBeVisible()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+  it('drills down from an origin to its routes and retains the user filter', async () => {
+    const user = userEvent.setup()
+    mount()
+    await user.click(await screen.findByRole('button', { name: 'Alice' }))
+    await user.click(screen.getByRole('button', { name: 'By URL' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'https://gateway.example' })
+    )
+    expect(await screen.findByText('POST /v1/files')).toBeVisible()
+    expect(getRelayTraffic).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        group: 'route',
+        user_id: 42,
+        access_url: 'https://gateway.example',
+      })
+    )
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(
+      await screen.findByRole('button', { name: 'https://gateway.example' })
+    ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'By endpoint' }))
+    await waitFor(() =>
+      expect(getRelayTraffic).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          group: 'route',
+          user_id: 42,
+          access_url: undefined,
+        })
+      )
+    )
   })
 })

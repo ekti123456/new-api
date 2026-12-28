@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -29,7 +30,10 @@ func TestTrafficRouteRootOnlyAndNoStore(t *testing.T) {
 		common.SetMainDatabaseType(kind)
 		require.NoError(t, sqlDB.Close())
 	})
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.RelayTrafficHour{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.RelayTrafficHour{}, &model.RelayURLHour{}, &model.SystemInstance{}, &model.InstanceNetwork{}, &model.UserNotification{}))
+	now := time.Now()
+	require.NoError(t, model.UpsertSystemInstance("local", nil, now.Unix(), now.Unix()))
+	require.NoError(t, model.RecordInstanceNetwork(t.Context(), model.NetworkSample{Name: "local", At: now, StartedAt: 1, Epoch: "never-return-this", Counters: []model.InterfaceBytes{{Name: "eth0", Index: 1, Received: 4096, Sent: 2050}}}))
 	for name, role := range map[string]int{"owner": common.RoleRootUser, "manager": common.RoleAdminUser, "member": common.RoleCommonUser} {
 		token := "test-traffic-" + name
 		u := model.User{Username: name, Password: "none", Role: role, Status: common.UserStatusEnabled, AuthVersion: 1, AccessToken: &token, Group: "default", AffCode: "traffic-" + name}
@@ -43,6 +47,25 @@ func TestTrafficRouteRootOnlyAndNoStore(t *testing.T) {
 		name   string
 		status int
 	}{{"", 401}, {"member", 403}, {"manager", 403}, {"owner", 200}} {
+		for _, method := range []string{"GET", "PUT"} {
+			payload := []byte(`{"node_name":"local","direction":"outbound","limit_bytes":2700000000000,"reset_day":25,"alert_percent":85,"carry_bytes":44}`)
+			req := httptest.NewRequest(method, "/api/system-info/traffic", bytes.NewReader(payload))
+			if tc.name != "" {
+				req.Header.Set("Authorization", "Bearer test-traffic-"+tc.name)
+			}
+			resp := httptest.NewRecorder()
+			engine.ServeHTTP(resp, req)
+			require.Equal(t, tc.status, resp.Code, resp.Body.String())
+			require.NotContains(t, resp.Body.String(), "never-return-this")
+			if tc.status == 200 {
+				require.Contains(t, resp.Header().Get("Cache-Control"), "no-store")
+				require.Contains(t, resp.Body.String(), "eth0")
+				if method == "PUT" {
+					require.Contains(t, resp.Body.String(), `"limit_bytes":2700000000000`)
+					require.Contains(t, resp.Body.String(), `"used_bytes":44`)
+				}
+			}
+		}
 		r := httptest.NewRequest(http.MethodGet, "/api/data/relay-traffic?group=session&username=member", nil)
 		if tc.name != "" {
 			r.Header.Set("Authorization", "Bearer test-traffic-"+tc.name)
