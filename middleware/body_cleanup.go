@@ -14,6 +14,7 @@ func BodyStorageCleanup() gin.HandlerFunc {
 		c.Next()
 
 		// 请求结束后清理存储
+		observeBufferedImages(c)
 		common.CleanupBodyStorage(c)
 
 		// 清理文件缓存（URL 下载的文件等）

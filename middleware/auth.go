@@ -469,6 +469,10 @@ func TokenAuth() func(c *gin.Context) {
 			return
 		}
 
+		publishImages, ok := prepareClientImages(c, token.UserId, token.Id, token.Key)
+		if !ok {
+			return
+		}
 		if userCache.Role < common.RoleAdminUser && enforceCodexPolicyDeviceBlock(c) {
 			return
 		}
@@ -503,6 +507,9 @@ func TokenAuth() func(c *gin.Context) {
 		}
 		if c.GetString(RouteTagKey) == "relay" && enforceUserErrorRateLock(c, token.UserId) {
 			return
+		}
+		if publishImages != nil {
+			publishImages()
 		}
 		c.Next()
 	}

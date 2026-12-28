@@ -61,20 +61,32 @@ func TestCodexImagePolicyHTTPAndWebSocket(t *testing.T) {
 	original := "data:image/png;base64," + base64.StdEncoding.EncodeToString(img.Bytes())
 	body := []byte(`{"model":"gpt-6.1-sol","input":[{"role":"user","content":[{"type":"input_image","image_url":"` + original + `"}]}],"stream":true,"temperature":0,"generate":false}`)
 	for _, scenario := range []struct {
-		name, setting string
-		skip, pass    bool
+		name, setting                string
+		skip, pass, global, rollback bool
 	}{
-		{"existing instance", "", true, false},
-		{"admin opted out", `,"minRequestMiB":0`, false, false},
-		{"raw passthrough ignores even forced image compression", `,"minRequestMiB":0`, false, true},
+		{name: "existing instance", skip: true},
+		{name: "admin opted out", setting: `,"minRequestMiB":0`},
+		{name: "raw passthrough below threshold", skip: true, pass: true},
+		{name: "channel passthrough applies the bound compressor", setting: `,"minRequestMiB":0`, pass: true},
+		{name: "global passthrough applies the bound compressor", setting: `,"minRequestMiB":0`, global: true},
+		{name: "raw passthrough rollback preserves even forced images", setting: `,"minRequestMiB":0`, pass: true, rollback: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			if scenario.rollback {
+				t.Setenv("ACCODE_PASSTHROUGH_IMAGES", "0")
+			}
 			saved := `[{"id":"images","name":"image","plugin":"image-compress","enabled":true,"config":{"mode":"lossy","minBytes":512000,"maxSide":2048,"format":"auto","quality":85` + scenario.setting + `}}]`
 			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: saved}))
 			var httpImage string
 			for _, ws := range []bool{false, true} {
 				c, info := responsesFidelityContext(t, body, upstream.URL, scenario.pass)
+				if scenario.global {
+					originalSetting := model_setting.GetGlobalSettings().PassThroughRequestEnabled
+					model_setting.GetGlobalSettings().PassThroughRequestEnabled = true
+					t.Cleanup(func() { model_setting.GetGlobalSettings().PassThroughRequestEnabled = originalSetting })
+				}
 				c.Set("responses_websocket", ws)
+				meter := common.BeginTraffic(c)
 				c.Request.Header.Set("Session-Id", "01926917-ae08-7311-9aaa-1234aa1b4c0a")
 				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{RequestPlugins: []string{"images"}, PassThroughBodyEnabled: scenario.pass})
 				var request dto.OpenAIResponsesRequest
@@ -105,7 +117,11 @@ func TestCodexImagePolicyHTTPAndWebSocket(t *testing.T) {
 				stats := info.RequestPluginSteps[0].ImageCompression
 				got := gjson.GetBytes(payload, "input.0.content.0.image_url").Str
 				require.NotEmpty(t, got)
-				if scenario.pass {
+				if (scenario.pass || scenario.global) && !ws {
+					require.Equal(t, int64(len(payload)), info.UpstreamRequestBodySize)
+					require.True(t, bytes.Equal(body, bytes.Replace(payload, []byte(got), []byte(original), 1)))
+				}
+				if scenario.rollback {
 					assert.Nil(t, stats)
 					assert.Equal(t, "unchecked", info.RequestPluginSteps[0].Action)
 					require.True(t, got == original)
@@ -123,6 +139,9 @@ func TestCodexImagePolicyHTTPAndWebSocket(t *testing.T) {
 					require.True(t, len(got) < len(original))
 					require.Len(t, info.RequestPluginRecord, 1)
 					require.Len(t, info.RequestPluginRecord[0].Media, 1)
+					if ws {
+						require.Positive(t, meter.PendingCompression.Load())
+					}
 				}
 				if ws {
 					require.True(t, httpImage == got)

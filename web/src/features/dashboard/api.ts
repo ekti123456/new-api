@@ -27,6 +27,8 @@ import type {
   UptimeGroupResult,
   UserAgentStatsData,
   PerformanceErrorsData,
+  RelayTrafficData,
+  RelayTrafficQuery,
   UserPerformanceAnomaliesData,
 } from './types'
 
@@ -177,6 +179,17 @@ export async function getFullSessionWindows() {
     data: FullSessionWindowsData
   }>('/api/data/session-windows/full')
   return res.data
+}
+
+export async function getRelayTraffic(params: RelayTrafficQuery) {
+  const result = await api.get<{ success: boolean; data: RelayTrafficData }>(
+    '/api/data/relay-traffic',
+    { params }
+  )
+  if (!result.data.success || !result.data.data) {
+    throw new Error('Traffic data unavailable')
+  }
+  return result.data.data
 }
 
 export async function getUserPerformanceAnomalies(

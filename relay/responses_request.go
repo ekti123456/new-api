@@ -94,11 +94,11 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		if err != nil {
 			return nil, nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 		}
-		if pluginErr := requestplugin.PassThrough(c, info, storage); pluginErr != nil {
-			return nil, nil, nil, pluginErr
+		body, closer, apiErr := responsesPassThroughBody(c, info, storage)
+		if apiErr != nil {
+			return nil, nil, nil, apiErr
 		}
-		body := common.ReaderOnly(storage)
-		return adaptor, body, io.NopCloser(body), nil
+		return adaptor, body, closer, nil
 	}
 
 	convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
@@ -126,4 +126,30 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	}
 	info.UpstreamRequestBodySize = size
 	return adaptor, body, closer, nil
+}
+
+func responsesPassThroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage) (io.Reader, io.Closer, *types.NewAPIError) {
+	// Reset the previous attempt's length before signing a new channel's body.
+	info.UpstreamRequestBodySize = storage.Size()
+	flow := common.RequestTraffic(c)
+	if flow != nil {
+		flow.PendingCompression.Store(0)
+	}
+	changed, apiErr := requestplugin.ResponsesPassThrough(c, info, storage, relaychannel.Codex2ImageScope)
+	if apiErr != nil {
+		return nil, nil, apiErr
+	}
+	if changed == nil {
+		body := common.ReaderOnly(storage)
+		return body, io.NopCloser(body), nil
+	}
+	body, size, closer, err := relaycommon.NewOutboundJSONBody(changed)
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	info.UpstreamRequestBodySize = size
+	if flow != nil {
+		flow.PendingCompression.Store(storage.Size() - size)
+	}
+	return body, closer, nil
 }

@@ -318,6 +318,7 @@ type Call struct {
 	// Only the host resolves these values, never an incoming JSON field.
 	codex2Responses bool
 	imageScope      [32]byte
+	passImagesOnly  bool
 }
 
 // Step is the audit record of one instance run, with the error text an
@@ -347,8 +348,11 @@ type Failure struct {
 // changes of every instance that ran; a failed instance of an optional
 // plugin changes nothing.
 type Outcome struct {
-	Body    []byte
-	Headers []requestpatch.Effect
+	// Only the net reduction of successful built-in image steps. Other
+	// plugins, retries and protocol conversion are accounted separately.
+	imageReduction int64
+	Body           []byte
+	Headers        []requestpatch.Effect
 	// Reasoning is the reasoning.set the request stage applies, the last one
 	// the client's or a modifier's effort does not keep out.
 	Reasoning *requestpatch.Effect
@@ -390,7 +394,7 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 		}
 		step := Step{RequestPluginStep: relaycommon.RequestPluginStep{Instance: instance.ID, Name: instance.Name, Plugin: instance.Plugin, Version: plugin.Meta.Version, Stage: call.Stage}}
 		entry := relaycommon.RequestPluginRecord{Plugin: instance.Plugin, Name: pluginName(plugin.Meta), Stage: call.Stage}
-		if outcome.Body == nil {
+		if outcome.Body == nil || (call.passImagesOnly && (call.Stage != StageOutbound || !p.builtinImageCompression || instance.Plugin != "image-compress")) {
 			step.Action, entry.Unchecked = "unchecked", true
 			outcome.Steps = append(outcome.Steps, step)
 			outcome.Record = append(outcome.Record, entry)
@@ -456,6 +460,9 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 		if recorded(next.record) {
 			outcome.Record = append(outcome.Record, next.record)
 		}
+		if step.ImageCompression != nil && len(next.record.Media) > 0 && len(next.body) < len(outcome.Body) {
+			outcome.imageReduction += int64(len(outcome.Body) - len(next.body))
+		}
 		outcome.Body = next.body
 		outcome.Headers = append(outcome.Headers, next.headers...)
 		if next.reasoning != nil {
@@ -499,10 +506,19 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		view, media = scanMedia(body)
 	}
 	request := jsplugin.TransformRequest{Body: view, Summary: call.Summary, Form: call.form != nil}
+	var slots passImageSlots
+	if call.passImagesOnly {
+		slots = passImages(body)
+	}
 	if call.Stage == StageOutbound || call.Stage == StageEgress {
 		request.Headers = queuedHeaders(headers)
 	}
 	for index, item := range media {
+		if call.passImagesOnly {
+			if _, ok := slots[item.path]; !ok {
+				continue
+			}
+		}
 		// History pinned to its original representation must not consume the
 		// plugin's 32-effect limit and crowd new images out of the request.
 		if len(history.allowed) > 0 && !history.allowed[index] {
@@ -582,6 +598,9 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 	refused := false
 	for index := 0; index < len(effects); index++ {
 		effect := effects[index]
+		if call.passImagesOnly && effect.Type != requestpatch.EffectMediaReencode {
+			return change{}, errorInvalidEffect, errors.New("only image re-encoding is allowed in passthrough")
+		}
 		switch effect.Type {
 		case requestpatch.EffectReasoningSet:
 			if effort, err := reasoning.ParseEffort(effect.Effort); err != nil || effort == "" {
@@ -660,7 +679,12 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 	if len(patches) == 0 {
 		return next, "", nil
 	}
-	if next.body, _, err = requestpatch.Apply(body, nil, patches, relaycommon.IsRequestPluginProtectedHeader); err != nil {
+	if call.passImagesOnly {
+		next.body, err = slots.replace(body, mediaOps)
+	} else {
+		next.body, _, err = requestpatch.Apply(body, nil, patches, relaycommon.IsRequestPluginProtectedHeader)
+	}
+	if err != nil {
 		return change{}, errorInvalidEffect, err
 	}
 	if call.form != nil {

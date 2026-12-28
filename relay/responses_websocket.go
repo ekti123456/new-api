@@ -83,6 +83,7 @@ type responsesWSControl struct {
 // Only the request worker reads or changes billing state. Socket readers pass
 // bounded messages to it; cancellation never performs an independent refund.
 type responsesWSCallState struct {
+	traffic     common.Traffic
 	inbox       chan responsesWSMessage
 	controls    chan responsesWSControl
 	done        chan struct{}
@@ -198,6 +199,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 }
 
 func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []byte, envelope responsesWSCreateEvent, streamID string, requestID string) {
+	state.traffic.ClientIn.Store(int64(len(message)))
 	create, parseErr := normalizeResponsesWSCreateEvent(message, envelope, streamID)
 	var apiErr *types.NewAPIError
 	defer func() {
@@ -219,6 +221,8 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 				state.closeAfter = true
 			} else if err := s.client.WriteMessage(outgoing.kind, outgoing.body); err != nil {
 				state.closeAfter = true
+			} else {
+				state.traffic.ClientOut.Add(int64(len(outgoing.body)))
 			}
 		}
 		s.current = nil
@@ -233,8 +237,9 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		close(state.done)
 		s.stateMu.Unlock()
 		s.clientWriteMu.Unlock()
+		appmodel.RecordRelayTraffic(&state.traffic, apiErr != nil || state.closeAfter)
 	}()
-	request := s.request.Clone(s.ctx)
+	request := s.request.Clone(common.WithWebSocketTraffic(s.ctx, &state.traffic))
 	requestBody := create.Body
 	if parseErr != nil {
 		requestBody = []byte(`{}`)
@@ -467,7 +472,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	policyTerminated := false
 	defer func() { state.closeAfter = state.closeAfter || policyTerminated }()
 	socket := requestplugin.ResponsesSocket(c, info, func(body []byte) {
-		if err := s.writeClient(websocket.TextMessage, body); err != nil {
+		if err := s.writeCallClient(state, websocket.TextMessage, body); err != nil {
 			s.shutdown()
 		}
 	})
@@ -497,6 +502,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	for {
 		select {
 		case incoming := <-state.inbox:
+			state.traffic.UpstreamIn.Add(int64(len(incoming.body)))
 			idle.Reset(timeout)
 			if incoming.err != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, incoming.err)
@@ -516,7 +522,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				info.StreamStatus.RecordError("invalid upstream websocket event")
 			} else {
 				if event.Type != "error" && event.StreamID != "" && event.StreamID != create.StreamID {
-					if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+					if err := s.writeCallClient(state, incoming.kind, incoming.body); err != nil {
 						s.shutdown()
 					}
 					continue
@@ -537,7 +543,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					}
 					terminal, ambiguous, controlError := responsesWSErrorEndsRequest(rejection, create.StreamID, responseID, sentControl)
 					if !terminal {
-						if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+						if err := s.writeCallClient(state, incoming.kind, incoming.body); err != nil {
 							s.shutdown()
 						}
 						// Only a control error in this stream resolves its pending control.
@@ -610,7 +616,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			if socket != nil && incoming.kind == websocket.TextMessage {
 				socket.Event(incoming.body)
-			} else if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+			} else if err := s.writeCallClient(state, incoming.kind, incoming.body); err != nil {
 				s.shutdown()
 			}
 			if accepted && pendingControl != nil {
@@ -636,6 +642,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				sentControl = body
 			}
 		case control := <-state.controls:
+			state.traffic.ClientIn.Add(int64(len(control.body)))
 			if pendingControl != nil || sentControl != nil {
 				s.sendError(control.eventID, control.streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
 				continue
@@ -852,7 +859,7 @@ func (s *responsesWSSession) publishTerminal(state *responsesWSCallState, info *
 	s.stateMu.Lock()
 	state.settling = true
 	s.stateMu.Unlock()
-	err := s.writeClient(message.kind, message.body)
+	err := s.writeCallClient(state, message.kind, message.body)
 	info.StreamStatus.RecordTerminalWrite(err)
 	if err != nil {
 		state.closeAfter = true
@@ -883,7 +890,13 @@ func (s *responsesWSSession) writeCreate(c *gin.Context, info *relaycommon.Relay
 	if err != nil {
 		return err
 	}
-	return s.writeTarget(websocket.TextMessage, frame)
+	if err := s.writeTarget(websocket.TextMessage, frame); err != nil {
+		return err
+	}
+	if flow := common.RequestTraffic(c); flow != nil {
+		flow.CompressionSaved.Add(flow.PendingCompression.Swap(0))
+	}
+	return nil
 }
 
 func (s *responsesWSSession) writeTarget(kind int, message []byte) error {
@@ -896,7 +909,21 @@ func (s *responsesWSSession) writeTarget(kind int, message []byte) error {
 	if err := target.SetWriteDeadline(time.Now().Add(s.writeTimeout)); err != nil {
 		return err
 	}
-	return target.WriteMessage(kind, message)
+	if err := target.WriteMessage(kind, message); err != nil {
+		return err
+	}
+	if state := s.getCurrent(); state != nil {
+		state.traffic.UpstreamOut.Add(int64(len(message)))
+	}
+	return nil
+}
+
+func (s *responsesWSSession) writeCallClient(state *responsesWSCallState, kind int, message []byte) error {
+	if err := s.writeClient(kind, message); err != nil {
+		return err
+	}
+	state.traffic.ClientOut.Add(int64(len(message)))
+	return nil
 }
 
 func (s *responsesWSSession) writeClient(kind int, message []byte) error {

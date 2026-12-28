@@ -17,6 +17,7 @@ import (
 
 	common2 "github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/imagewire"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
@@ -70,6 +71,7 @@ type newAPIPolicyEnforcementConfig struct {
 }
 
 type newAPIPolicyRequestContext struct {
+	images           *imagewire.Plan
 	delivery         *swDeliveryAttempt
 	ErrorAttempt     *common2.CodexUpstreamErrorAttempt
 	DispatchAttempt  *common2.CodexDispatchAttempt
@@ -494,6 +496,7 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 		searchDigest = bodyDigest
 	}
 	requestContext := newAPIPolicyRequestContext{
+		images:           signedRelayImages(c, req, requestBody, info.UserId, meta, bodyDigest, native),
 		delivery:         delivery,
 		SearchBodyDigest: searchDigest,
 		ErrorAttempt:     common2.CodexUpstreamErrorAttemptForContext(c),

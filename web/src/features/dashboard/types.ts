@@ -401,3 +401,41 @@ export interface FAQItem {
   question: string
   answer: string
 }
+
+export type RelayTrafficQuery = {
+  hours: 1 | 24 | 168 | 720
+  page: number
+  group: 'user' | 'session'
+  user_id?: number
+  username?: string
+}
+
+export type RelayTrafficTotals = {
+  requests: number
+  failures: number
+  ws_requests: number
+  client_in: number
+  client_out: number
+  upstream_in: number
+  upstream_out: number
+  image_bytes: number
+  compression_saved: number
+  upload_saved: number
+  forward_saved: number
+  reused: number
+  misses: number
+}
+
+export type RelayTrafficItem = RelayTrafficTotals & {
+  user_id: number
+  username: string
+  session_tag: string
+}
+
+export type RelayTrafficData = {
+  since: number
+  until: number
+  totals: RelayTrafficTotals
+  items: RelayTrafficItem[]
+  has_more: boolean
+}

@@ -111,16 +111,18 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 				}
 			}
 		}
-		if pluginErr := requestplugin.PassThrough(c, info, storage); pluginErr != nil {
+		body, closer, pluginErr := responsesPassThroughBody(c, info, storage)
+		if pluginErr != nil {
 			return pluginErr
 		}
+		defer closer.Close()
 		if trackHistory {
 			info.ResponsesHistory = responsesHistoryCounts(responsesReq.Input, nil, true)
 			// Inspect the already parsed fields. Do not read, seek or rebuild
 			// the signed passthrough body for cache statistics.
 			info.CodexCacheCompaction = responsesInputCompaction(responsesReq.Input, responsesReq.ClientMetadata)
 		}
-		requestBody = common.ReaderOnly(storage)
+		requestBody = body
 	} else {
 		convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
 		if err != nil {

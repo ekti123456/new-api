@@ -101,6 +101,12 @@ const LazyPerformanceOverview = lazy(() =>
   }))
 )
 
+const LazyRelayTrafficPanel = lazy(() =>
+  import('./components/models/relay-traffic-panel').then((m) => ({
+    default: m.RelayTrafficPanel,
+  }))
+)
+
 const LazyPerformanceErrorsPanel = lazy(() =>
   import('./components/models/performance-errors-panel').then((m) => ({
     default: m.PerformanceErrorsPanel,
@@ -395,6 +401,14 @@ export function Dashboard() {
               )}
               {isRoot && (
                 <>
+                  <FadeIn delay={0.09}>
+                    <Suspense fallback={<ModelChartsFallback />}>
+                      <LazyRelayTrafficPanel
+                        key={modelFilters.username}
+                        username={modelFilters.username}
+                      />
+                    </Suspense>
+                  </FadeIn>
                   <FadeIn delay={0.1}>
                     <Suspense fallback={<ModelChartsFallback />}>
                       <LazyUserPerformanceAnomaliesPanel

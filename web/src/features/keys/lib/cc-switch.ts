@@ -51,7 +51,21 @@ export function buildCCSwitchURL(
   params.set('resource', 'provider')
   params.set('app', app)
   params.set('name', app === 'codex' ? 'OpenAI' : name)
-  if (app === 'codex') params.set('codexModelProvider', 'OpenAI')
+  if (app === 'codex') {
+    params.set('codexModelProvider', 'OpenAI')
+    // Keep the endpoint, model and API key in their existing link parameters.
+    // The static TOML is ASCII and matches CC Switch's default Codex settings.
+    const config = [
+      'model_provider = "custom"',
+      'model_reasoning_effort = "high"',
+      '[model_providers.custom]',
+      'wire_api = "responses"',
+      'requires_openai_auth = true',
+      'supports_websockets = true',
+    ].join('\n')
+    params.set('configFormat', 'toml')
+    params.set('config', btoa(config))
+  }
   params.set('endpoint', endpoint)
   params.set('apiKey', apiKey)
   for (const [k, v] of Object.entries(models)) {

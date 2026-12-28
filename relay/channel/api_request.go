@@ -649,12 +649,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	transportStarted := time.Now()
-	var resp *http.Response
-	if info.IsStream {
-		resp, err = doStreamRequest(client, req, time.Duration(appconstant.StreamResponseHeaderTimeout)*time.Second)
-	} else {
-		resp, err = client.Do(req)
-	}
+	resp, err := relayExchange(c, req, func(attempt *http.Request) (*http.Response, error) {
+		if info.IsStream {
+			return doStreamRequest(client, attempt, time.Duration(appconstant.StreamResponseHeaderTimeout)*time.Second)
+		}
+		return client.Do(attempt)
+	})
 	if err != nil {
 		common2.RecordUpstreamTransportError(c, req, err, time.Since(transportStarted))
 		logger.LogError(c, "do request failed: "+err.Error())

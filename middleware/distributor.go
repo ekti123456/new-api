@@ -55,6 +55,9 @@ func Distribute() func(c *gin.Context) {
 		}
 		usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 		rootSession := relaychannel.ResolveCodexRootSessionForDistribution(c)
+		if flow := common.RequestTraffic(c); flow != nil && rootSession.Resolved && rootSession.SessionID != "" {
+			flow.SetSession(flow.UserID, c.GetInt("token_id"), rootSession.SessionID)
+		}
 		if err := restoreSideChatOwner(c, &rootSession); err != nil {
 			logCodexPassiveRouteFailure(c, "side_chat", modelRequest.Model, rootSession, err)
 			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": usingGroup, "Model": modelRequest.Model}), types.ErrorCodeModelNotFound)

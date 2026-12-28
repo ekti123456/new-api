@@ -358,6 +358,10 @@ func Outbound(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte,
 // OutboundWithImageScope keeps the destination binding in the channel layer.
 // Resolve it only for actual Responses attempts with the built-in compressor.
 func OutboundWithImageScope(c *gin.Context, info *relaycommon.RelayInfo, body []byte, resolve func(*gin.Context, *relaycommon.RelayInfo) ([32]byte, bool)) ([]byte, *types.NewAPIError) {
+	flow := common.RequestTraffic(c)
+	if flow != nil {
+		flow.PendingCompression.Store(0)
+	}
 	plan := planOf(c)
 	if plan == nil {
 		return body, nil
@@ -375,6 +379,9 @@ func OutboundWithImageScope(c *gin.Context, info *relaycommon.RelayInfo, body []
 		info.RequestPluginRecord = append(info.RequestPluginRecord, outcome.Record...)
 		if apiErr := settle(c, outcome); apiErr != nil {
 			return nil, apiErr
+		}
+		if flow != nil && outcome.imageReduction > 0 {
+			flow.PendingCompression.Add(outcome.imageReduction)
 		}
 		call.Body, call.Headers = outcome.Body, outcome.Headers
 	}
@@ -412,10 +419,17 @@ func PassThrough(c *gin.Context, info *relaycommon.RelayInfo, storage common.Bod
 	if plan == nil {
 		return nil
 	}
-	call := attemptCall(c, info)
+	_, apiErr := plan.passThrough(c, info, storage, attemptCall(c, info))
+	return apiErr
+}
+
+func (plan *Plan) passThrough(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage, call Call) ([]byte, *types.NewAPIError) {
+	var changed []byte
 	for _, attempt := range attemptStages {
 		call.Stage, call.Late = attempt.stage, attempt.late
-		if attempt.stage == StageEgress && storage != nil && jsonRequest(c) && len(plan.scope(StageEgress, call.Group, call.Model, call.channelType(), call.Bound)) > 0 {
+		call.passImagesOnly = attempt.stage == StageOutbound && call.codex2Responses
+		call.Body = changed
+		if call.passImagesOnly || (attempt.stage == StageEgress && changed == nil && storage != nil && jsonRequest(c) && len(plan.scope(StageEgress, call.Group, call.Model, call.channelType(), call.Bound)) > 0) {
 			if body, err := storage.Bytes(); err == nil && gjson.ValidBytes(body) {
 				call.Body = body
 			}
@@ -424,10 +438,13 @@ func PassThrough(c *gin.Context, info *relaycommon.RelayInfo, storage common.Bod
 		info.RequestPluginSteps = append(info.RequestPluginSteps, auditSteps(outcome)...)
 		info.RequestPluginRecord = append(info.RequestPluginRecord, outcome.Record...)
 		if apiErr := settle(c, outcome); apiErr != nil {
-			return apiErr
+			return nil, apiErr
+		}
+		if call.passImagesOnly && len(outcome.Body) > 0 && len(outcome.Body) < len(call.Body) {
+			changed = outcome.Body
 		}
 	}
-	return nil
+	return changed, nil
 }
 
 func attemptCall(c *gin.Context, info *relaycommon.RelayInfo) Call {

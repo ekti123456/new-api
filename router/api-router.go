@@ -352,6 +352,7 @@ func SetApiRouter(router *gin.Engine) {
 		dataRoute.GET("/performance-errors", middleware.AdminAuth(), middleware.DisableCache(), controller.GetPerfMetricErrors)
 		dataRoute.DELETE("/performance-errors", middleware.AdminAuth(), middleware.CriticalRateLimit(), controller.ClearPerfMetricErrors)
 		dataRoute.GET("/user-performance-anomalies", middleware.RootAuth(), controller.GetUserPerformanceAnomalies)
+		dataRoute.GET("/relay-traffic", middleware.RootAuth(), middleware.DisableCache(), controller.GetRelayTraffic)
 		dataRoute.POST("/user-performance-anomalies/contact", middleware.RootAuth(), middleware.CriticalRateLimit(), controller.SendUserPerformanceAlert)
 		dataRoute.GET("/session-windows/full", middleware.RootAuth(), controller.GetFullUserSessionWindows)
 		dataRoute.GET("/self", middleware.UserAuth(), controller.GetUserQuotaDates)

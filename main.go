@@ -77,6 +77,9 @@ func main() {
 		}
 	}()
 
+	stopTraffic := model.StartTrafficRecorder()
+	defer stopTraffic()
+
 	if common.RedisEnabled {
 		// for compatibility with old versions
 		common.MemoryCacheEnabled = true
