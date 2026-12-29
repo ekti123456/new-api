@@ -98,6 +98,9 @@ func (batch *imagePolicyBatch) prepare(cache *imageResultCache, call Call, insta
 	for i := range media {
 		m := &media[i]
 		batch.allowed[i] = above
+		if m.preserveImage {
+			continue
+		}
 		if tracked >= 128 || len(m.mime) > 128 || !strings.HasPrefix(strings.ToLower(m.mime), "image/") || len(m.data) == 0 || m.size() > maxReencodeBytes {
 			continue
 		}

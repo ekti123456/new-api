@@ -118,3 +118,32 @@ func TestResponsesPassThroughRejectsCustomCompressorAndForeignPaths(t *testing.T
 	_, err = slots.replace(body, []requestpatch.Operation{{Op: "replace", Path: "/tools/0", Value: []byte(`"data:image/png;base64,MA=="`)}})
 	require.Error(t, err)
 }
+
+func TestResponsesImageCompressionRespectsOriginalDetail(t *testing.T) {
+	setupPlugins(t, "["+enabledPassImages+"]")
+	photo := "data:image/png;base64," + compressionTestImage(t)
+	for _, disabled := range []bool{false, true} {
+		control := ""
+		if disabled {
+			control = `"image":{"context_compression":"disabled"},`
+		}
+		raw := `{` + control + `"input":[{"role":"user","content":[{"type":"input_image","image_url":"` + photo + `","detail":"original"},{"type":"input_image","detail":"high","image_url":"` + photo + `"}]},{"type":"function_call_output","output":[{"type":"input_image","detail":"original","image_url":"` + photo + `"}]}]}`
+		c := newContext(raw, "vip")
+		c.Request.URL.Path = "/v1/responses"
+		c.Set(planContextKey, NewPlan())
+		storage, err := common.GetBodyStorage(c)
+		require.NoError(t, err)
+		info := newInfo()
+		info.RelayMode = relayconstant.RelayModeResponses
+		out, apiErr := ResponsesPassThrough(c, info, storage, func(*gin.Context, *relaycommon.RelayInfo) ([32]byte, bool) { return [32]byte{7}, true })
+		common.CleanupBodyStorage(c)
+		require.Nil(t, apiErr)
+		if disabled {
+			require.True(t, len(out) == 0 || string(out) == raw)
+			continue
+		}
+		require.True(t, gjson.GetBytes(out, "input.0.content.0.image_url").Str == photo)
+		require.True(t, gjson.GetBytes(out, "input.1.output.0.image_url").Str == photo)
+		require.True(t, strings.HasPrefix(gjson.GetBytes(out, "input.0.content.1.image_url").Str, "data:image/jpeg;"))
+	}
+}

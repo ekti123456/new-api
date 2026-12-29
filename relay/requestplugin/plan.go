@@ -410,7 +410,8 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 				threshold = int(value.Num)
 			}
 			step.ImageCompression = &relaycommon.ImageCompressionStats{BodyBytes: len(outcome.Body), MinRequestMiB: threshold}
-			if len(outcome.Body) < threshold<<20 && (call.imageScope == [32]byte{} || processImageEncoders().cache == nil) {
+			if gjson.GetBytes(outcome.Body, "image.context_compression").Str == "disabled" ||
+				len(outcome.Body) < threshold<<20 && (call.imageScope == [32]byte{} || processImageEncoders().cache == nil) {
 				step.Action, step.ImageCompression.Skipped = "skip", true
 				outcome.Steps = append(outcome.Steps, step)
 				continue
@@ -514,6 +515,9 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		request.Headers = queuedHeaders(headers)
 	}
 	for index, item := range media {
+		if imageStats != nil && item.preserveImage {
+			continue
+		}
 		if call.passImagesOnly {
 			if _, ok := slots[item.path]; !ok {
 				continue

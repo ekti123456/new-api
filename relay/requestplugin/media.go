@@ -70,7 +70,8 @@ type inlineMedia struct {
 	// filename is the sibling filename member of a chat or Responses file.
 	filename string
 	// audio marks input_audio data, whose format names its mime type.
-	audio bool
+	audio         bool
+	preserveImage bool // Keep explicit original detail and file references intact.
 }
 
 // size is the decoded byte length of the payload.
@@ -174,6 +175,7 @@ func walkMedia(value gjson.Result, pointer, key string, view mediaView, media *[
 		first := true
 		own := len(*media)
 		filename := ""
+		preserveImage := false
 		value.ForEach(func(name, member gjson.Result) bool {
 			if !first {
 				view.put(',')
@@ -190,6 +192,14 @@ func walkMedia(value gjson.Result, pointer, key string, view mediaView, media *[
 				writePlaceholder(view, media, item)
 				return true
 			}
+			switch name.Str {
+			case "detail":
+				if member.Str != "high" && member.Str != "auto" && member.Str != "low" {
+					preserveImage = true
+				}
+			case "file_id", "file_url":
+				preserveImage = true
+			}
 			if name.String() == "filename" && member.Type == gjson.String {
 				filename = member.Str
 			}
@@ -198,9 +208,10 @@ func walkMedia(value gjson.Result, pointer, key string, view mediaView, media *[
 		})
 		view.put('}')
 		// A file's name is a sibling of its data URL.
-		for index := own; filename != "" && index < len(*media); index++ {
+		for index := own; (filename != "" || preserveImage) && index < len(*media); index++ {
 			if item := &(*media)[index]; strings.LastIndexByte(item.path, '/') == len(pointer) && strings.HasPrefix(item.path, pointer) {
 				item.filename = filename
+				item.preserveImage = preserveImage && item.path == pointer+"/image_url"
 			}
 		}
 	case value.IsArray():
