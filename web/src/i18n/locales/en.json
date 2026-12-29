@@ -1,5 +1,7 @@
 {
   "translation": {
+    "If this email is registered, check your inbox for a reset link.": "If this email is registered, check your inbox for a reset link.",
+    "Request a new reset link": "Request a new reset link",
     "Network interface": "Network interface",
     "Cycle upload": "Cycle upload",
     "Cycle download": "Cycle download",

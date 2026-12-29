@@ -1,5 +1,7 @@
 {
   "translation": {
+    "If this email is registered, check your inbox for a reset link.": "登録済みのメールアドレスの場合、受信箱で再設定リンクをご確認ください。",
+    "Request a new reset link": "再設定リンクを再発行",
     "Network interface": "ネットワークインターフェース",
     "Cycle upload": "今期の送信量",
     "Cycle download": "今期の受信量",

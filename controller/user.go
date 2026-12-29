@@ -233,7 +233,11 @@ func Register(c *gin.Context) {
 			common.ApiErrorI18n(c, i18n.MsgUserEmailVerificationRequired)
 			return
 		}
-		if !common.VerifyCodeWithKey(user.Email, user.VerificationCode, common.EmailVerificationPurpose) {
+		if err := model.CheckEmailVerification(user.Email, user.VerificationCode); err != nil {
+			if !model.IsInvalidVerification(err) {
+				common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+				return
+			}
 			common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
 			return
 		}
@@ -272,7 +276,16 @@ func Register(c *gin.Context) {
 	if common.EmailVerificationEnabled {
 		cleanUser.Email = user.Email
 	}
-	if err := cleanUser.Insert(inviterId); err != nil {
+	if common.EmailVerificationEnabled {
+		err = cleanUser.InsertWithEmailCode(inviterId, user.VerificationCode)
+	} else {
+		err = cleanUser.Insert(inviterId)
+	}
+	if err != nil {
+		if model.IsInvalidVerification(err) {
+			common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
+			return
+		}
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorI18n(c, i18n.MsgUserEmailAlreadyTaken)
 			return
@@ -1367,7 +1380,7 @@ func EmailBind(c *gin.Context) {
 	email := req.Email
 	email = model.NormalizeEmail(email)
 	code := req.Code
-	if !common.VerifyCodeWithKey(email, code, common.EmailVerificationPurpose) {
+	if email == "" || code == "" {
 		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
 		return
 	}
@@ -1383,7 +1396,11 @@ func EmailBind(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.BindEmailToUser(&user, email); err != nil {
+	if err := model.BindEmailWithCode(&user, email, code); err != nil {
+		if model.IsInvalidVerification(err) {
+			common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
+			return
+		}
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorI18n(c, i18n.MsgUserEmailAlreadyTaken)
 			return

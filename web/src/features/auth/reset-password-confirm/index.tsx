@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate } from '@tanstack/react-router'
 import { CheckIcon, CopyIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -26,7 +26,6 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { useCountdown } from '@/hooks/use-countdown'
 import { api } from '@/lib/api'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 
@@ -48,61 +47,62 @@ export function ResetPasswordConfirm({
   const [newPassword, setNewPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [copied, setCopied] = useState(false)
-  const {
-    secondsLeft,
-    isActive,
-    start: startCountdown,
-  } = useCountdown({ initialSeconds: 30 })
-
-  const isValidResetLink = Boolean(email && token)
+  const submitting = useRef(false)
+  const [failure, setFailure] = useState('')
+  const valid =
+    typeof email === 'string' &&
+    !!email.trim() &&
+    typeof token === 'string' &&
+    !!token.trim()
+  const error = valid
+    ? failure
+    : t('Invalid reset link, please request a new password reset.')
 
   async function handleSubmit() {
-    if (!isValidResetLink || !email || !token) {
-      toast.error(t('Invalid reset link, please request a new password reset'))
-      return
-    }
-
-    startCountdown()
+    if (!valid || submitting.current || newPassword) return
+    submitting.current = true
     setLoading(true)
+    setFailure('')
     try {
-      const res = await api.post('/api/user/reset', { email, token }, {
-        skipBusinessError: true,
-      } as Record<string, unknown>)
-
-      if (res?.data?.success) {
-        const password = res.data.data
-        setNewPassword(password)
-        const copySuccess = await copyToClipboard(password)
-        if (copySuccess) {
-          toast.success(
-            t('Password reset and copied to clipboard: {{password}}', {
-              password,
-            })
-          )
-        } else {
-          toast.success(t('Password reset: {{password}}', { password }))
+      const { data } = await api.post<{
+        success: boolean
+        data?: string
+        message?: string
+      }>(
+        '/api/user/reset',
+        { email, token },
+        {
+          skipBusinessError: true,
+          skipErrorHandler: true,
+          skipAuthRefresh: true,
+          timeout: 30000,
         }
+      )
+      if (
+        data?.success !== true ||
+        typeof data.data !== 'string' ||
+        !data.data
+      ) {
+        setFailure(data?.message || t('Request failed'))
+        return
       }
+      const password = data.data
+      setNewPassword(password)
+      setCopied(await copyToClipboard(password).catch(() => false))
     } catch {
-      // Errors handled by global interceptor
+      setFailure(t('Request failed'))
     } finally {
+      submitting.current = false
       setLoading(false)
     }
   }
 
   async function handleCopy() {
     if (!newPassword) return
-
-    const copySuccess = await copyToClipboard(newPassword)
-    if (copySuccess) {
-      setCopied(true)
-      toast.success(
-        t('Password copied to clipboard: {{password}}', {
-          password: newPassword,
-        })
-      )
-      setTimeout(() => setCopied(false), 2000)
-    }
+    const success = await copyToClipboard(newPassword).catch(() => false)
+    setCopied(success)
+    if (success) toast.success(t('Password has been copied to clipboard'))
+    else toast.error(t('Copy failed'))
   }
 
   return (
@@ -120,11 +120,9 @@ export function ResetPasswordConfirm({
         </div>
 
         <div className='space-y-4'>
-          {!isValidResetLink && (
+          {error && (
             <Alert variant='destructive'>
-              <AlertDescription>
-                {t('Invalid reset link, please request a new password reset.')}
-              </AlertDescription>
+              <AlertDescription>{error}</AlertDescription>
             </Alert>
           )}
 
@@ -133,7 +131,7 @@ export function ResetPasswordConfirm({
             <Input
               id='email'
               type='email'
-              value={email || ''}
+              value={typeof email === 'string' ? email : ''}
               disabled
               placeholder={t('Waiting for email...')}
             />
@@ -146,13 +144,14 @@ export function ResetPasswordConfirm({
                 <Input
                   id='password'
                   value={newPassword}
-                  disabled
+                  readOnly
                   className='font-mono'
                 />
                 <Button
                   type='button'
                   size='icon'
                   variant='outline'
+                  aria-label={t('Copy')}
                   onClick={handleCopy}
                 >
                   {copied ? (
@@ -162,32 +161,41 @@ export function ResetPasswordConfirm({
                   )}
                 </Button>
               </div>
-              <p className='text-muted-foreground text-xs'>
-                {t('Password has been copied to clipboard')}
-              </p>
             </div>
           )}
 
-          <Button
-            className='w-full'
-            onClick={
-              newPassword
-                ? () => navigate({ to: '/sign-in', replace: true })
-                : handleSubmit
-            }
-            disabled={
-              newPassword ? false : loading || isActive || !isValidResetLink
-            }
-          >
-            {newPassword
-              ? t('auth.resetPasswordConfirm.backToLogin')
-              : isActive
-                ? t('auth.resetPasswordConfirm.retry', {
-                    seconds: secondsLeft,
-                  })
+          {error && (
+            <Button
+              type='button'
+              className='w-full'
+              onClick={() =>
+                navigate({ to: '/forgot-password', replace: true })
+              }
+            >
+              {t('Request a new reset link')}
+            </Button>
+          )}
+          {!error && !newPassword && (
+            <Button
+              type='button'
+              className='w-full'
+              onClick={handleSubmit}
+              disabled={loading}
+            >
+              {loading
+                ? t('Processing...')
                 : t('auth.resetPasswordConfirm.confirm')}
-          </Button>
-
+            </Button>
+          )}
+          {newPassword && (
+            <Button
+              type='button'
+              className='w-full'
+              onClick={() => navigate({ to: '/sign-in', replace: true })}
+            >
+              {t('auth.resetPasswordConfirm.backToLogin')}
+            </Button>
+          )}
           {!newPassword && (
             <Button
               variant='link'

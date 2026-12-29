@@ -1,5 +1,7 @@
 {
   "translation": {
+    "If this email is registered, check your inbox for a reset link.": "Если почта зарегистрирована, проверьте письмо со ссылкой для сброса.",
+    "Request a new reset link": "Запросить новую ссылку",
     "Network interface": "Интерфейс",
     "Cycle upload": "Отправлено за период",
     "Cycle download": "Принято за период",

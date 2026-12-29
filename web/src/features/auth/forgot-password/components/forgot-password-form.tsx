@@ -50,6 +50,7 @@ export function ForgotPasswordForm({
 }: React.HTMLAttributes<HTMLFormElement>) {
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
+  const [widgetKey, setWidgetKey] = useState(0)
 
   const {
     isTurnstileEnabled,
@@ -79,17 +80,19 @@ export function ForgotPasswordForm({
       if (res?.success) {
         form.reset()
         startCountdown()
-        toast.success(t('Reset email sent, please check your inbox'), {
-          description: t(
-            'If you have not received the email, please check your spam folder.'
-          ),
-        })
+        toast.success(
+          t('If this email is registered, check your inbox for a reset link.')
+        )
       } else {
         toast.error(res?.message || t('Failed to send reset email'))
       }
     } catch {
       // Errors are handled by global interceptor
     } finally {
+      if (isTurnstileEnabled) {
+        setTurnstileToken('')
+        setWidgetKey((key) => key + 1)
+      }
       setIsLoading(false)
     }
   }
@@ -129,6 +132,7 @@ export function ForgotPasswordForm({
         {isTurnstileEnabled && (
           <div className='mt-2'>
             <Turnstile
+              key={widgetKey}
               siteKey={turnstileSiteKey}
               onVerify={setTurnstileToken}
             />

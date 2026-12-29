@@ -1,5 +1,7 @@
 {
   "translation": {
+    "If this email is registered, check your inbox for a reset link.": "如果此信箱已註冊，請查收重設連結。",
+    "Request a new reset link": "重新申請重設連結",
     "Network interface": "網路介面",
     "Cycle upload": "本期上傳",
     "Cycle download": "本期下載",
@@ -2688,7 +2690,7 @@
     "Invalid Passkey response": "無效的 Passkey 回應",
     "Invalid payment redirect URL": "無效的支付跳轉連結",
     "Invalid reset link, please request a new password reset": "無效的重置連結，請請求新的密碼重置",
-    "Invalid reset link, please request a new password reset.": "無效的重置連結，請請求新的密碼重置。",
+    "Invalid reset link, please request a new password reset.": "連結無效或已過期，請重新申請。",
     "Invalid rules JSON format": "規則 JSON 格式不正確",
     "Invalid status code mapping entries: {{entries}}": "無效的狀態碼映射條目：{{entries}}",
     "Invalidate": "作廢",

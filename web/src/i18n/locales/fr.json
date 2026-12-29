@@ -1,5 +1,7 @@
 {
   "translation": {
+    "If this email is registered, check your inbox for a reset link.": "Si cette adresse est enregistrée, consultez vos e-mails pour obtenir le lien de réinitialisation.",
+    "Request a new reset link": "Demander un nouveau lien",
     "Network interface": "Interface réseau",
     "Cycle upload": "Envoi du cycle",
     "Cycle download": "Réception du cycle",

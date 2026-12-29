@@ -1,10 +1,11 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -236,6 +237,11 @@ func GetHomePageContent(c *gin.Context) {
 }
 
 func SendEmailVerification(c *gin.Context) {
+	sendEmailVerification(c, common.SendEmail)
+}
+
+func sendEmailVerification(c *gin.Context, send func(string, string, string) error) {
+	c.Header("Cache-Control", "no-store")
 	email := model.NormalizeEmail(c.Query("email"))
 	if err := common.Validate.Var(email, "required,email"); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
@@ -283,14 +289,19 @@ func SendEmailVerification(c *gin.Context) {
 		return
 	}
 	code := common.GenerateVerificationCode(6)
-	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
+	if err := model.StoreEmailVerification(email, code); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+		return
+	}
 	subject := fmt.Sprintf("%s邮箱验证邮件", common.SystemName)
 	content := fmt.Sprintf("<p>您好，你正在进行%s邮箱验证。</p>"+
 		"<p>您的验证码为: <strong>%s</strong></p>"+
 		"<p>验证码 %d 分钟内有效，如果不是本人操作，请忽略。</p>", common.SystemName, code, common.VerificationValidMinutes)
-	err := common.SendEmail(subject, email, content)
+	err := send(subject, email, content)
 	if err != nil {
-		common.ApiError(c, err)
+		_ = model.CancelEmailVerification(email, code)
+		logger.LogError(c.Request.Context(), "failed to send verification email")
+		common.ApiErrorI18n(c, i18n.MsgEmailDeliveryFailed)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -301,31 +312,39 @@ func SendEmailVerification(c *gin.Context) {
 }
 
 func SendPasswordResetEmail(c *gin.Context) {
+	sendPasswordResetEmail(c, common.SendEmail)
+}
+
+func sendPasswordResetEmail(c *gin.Context, send func(string, string, string) error) {
+	c.Header("Cache-Control", "no-store")
 	email := model.NormalizeEmail(c.Query("email"))
 	if err := common.Validate.Var(email, "required,email"); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
-	if _, err := model.GetUniqueUserByEmail(email); err == nil {
-		code := common.GenerateVerificationCode(0)
-		common.RegisterVerificationCodeWithKey(email, code, common.PasswordResetPurpose)
-		link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", system_setting.ServerAddress, email, code)
-		subject := fmt.Sprintf("%s密码重置", common.SystemName)
-		content := fmt.Sprintf("<p>您好，你正在进行%s密码重置。</p>"+
-			"<p>点击 <a href='%s'>此处</a> 进行密码重置。</p>"+
-			"<p>如果链接无法点击，请尝试点击下面的链接或将其复制到浏览器中打开：<br> %s </p>"+
-			"<p>重置链接 %d 分钟内有效，如果不是本人操作，请忽略。</p>", common.SystemName, link, link, common.VerificationValidMinutes)
-		err := common.SendEmail(subject, email, content)
-		if err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("failed to send password reset email to %s: %s", email, err.Error()))
+	// Keep the public response identical for unknown and registered addresses.
+	user, err := model.GetUniqueUserByEmail(email)
+	if err == nil {
+		code, createErr := model.CreatePasswordResetLink(user)
+		if createErr != nil {
+			logger.LogError(c.Request.Context(), "failed to prepare password reset email")
+		} else {
+			query := url.Values{"email": {email}, "token": {code}}
+			link := html.EscapeString(strings.TrimRight(system_setting.ServerAddress, "/") + "/user/reset?" + query.Encode())
+			subject := fmt.Sprintf("%s密码重置", common.SystemName)
+			content := fmt.Sprintf("<p>您好，你正在进行%s密码重置。</p>"+
+				"<p>点击 <a href='%s'>此处</a> 进行密码重置。</p>"+
+				"<p>如果链接无法点击，请尝试点击下面的链接或将其复制到浏览器中打开：<br> %s </p>"+
+				"<p>重置链接 %d 分钟内有效，如果不是本人操作，请忽略。</p>", html.EscapeString(common.SystemName), link, link, common.VerificationValidMinutes)
+			if send(subject, email, content) != nil {
+				_, _ = model.ConsumeAuthFlow(code, model.AuthFlowMatch{Purpose: model.AuthFlowPurposePasswordReset, UserId: user.Id})
+				logger.LogError(c.Request.Context(), "failed to send password reset email")
+			}
 		}
-	} else if err != nil && !errors.Is(err, model.ErrEmailNotFound) {
-		logger.LogWarn(c.Request.Context(), fmt.Sprintf("skip password reset email for %s: %s", email, err.Error()))
+	} else if !errors.Is(err, model.ErrEmailNotFound) {
+		logger.LogWarn(c.Request.Context(), "password reset email skipped due to lookup error")
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-	})
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 
 type PasswordResetRequest struct {
@@ -334,32 +353,22 @@ type PasswordResetRequest struct {
 }
 
 func ResetPassword(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	var req PasswordResetRequest
-	err := json.NewDecoder(c.Request.Body).Decode(&req)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	req.Email = model.NormalizeEmail(req.Email)
-	if req.Email == "" || req.Token == "" {
+	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
-	if !common.VerifyCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
-		common.ApiErrorI18n(c, i18n.MsgUserPasswordResetLinkInvalid)
-		return
-	}
-	password := common.GenerateVerificationCode(12)
-	err = model.ResetUserPasswordByEmail(req.Email, password)
+	password, err := model.ResetPasswordWithLink(req.Email, req.Token)
 	if err != nil {
-		if errors.Is(err, model.ErrEmailNotFound) || errors.Is(err, model.ErrEmailAmbiguous) {
+		if model.IsInvalidVerification(err) {
 			common.ApiErrorI18n(c, i18n.MsgUserPasswordResetLinkInvalid)
 			return
 		}
-		common.ApiError(c, err)
+		logger.LogError(c.Request.Context(), "password reset could not complete")
+		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 		return
 	}
-	common.DeleteKey(req.Email, common.PasswordResetPurpose)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

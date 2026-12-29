@@ -1,5 +1,7 @@
 {
   "translation": {
+    "If this email is registered, check your inbox for a reset link.": "Nếu email đã đăng ký, hãy kiểm tra hộp thư để nhận liên kết đặt lại.",
+    "Request a new reset link": "Yêu cầu liên kết đặt lại mới",
     "Network interface": "Giao diện mạng",
     "Cycle upload": "Tải lên kỳ này",
     "Cycle download": "Tải xuống kỳ này",

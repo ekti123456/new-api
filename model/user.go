@@ -615,19 +615,22 @@ func (user *User) prepareForInsert(tx *gorm.DB) error {
 // user, serializing concurrent binds of the same email so two accounts cannot
 // end up sharing one address. The email is normalized before check and store.
 func BindEmailToUser(user *User, email string) error {
-	email = NormalizeEmail(email)
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		return withNormalizedEmailLock(tx, email, func(tx *gorm.DB) error {
-			if err := ensureEmailAvailableWithTx(tx, email, user.Id); err != nil {
-				return err
-			}
-			user.Email = email
-			return user.UpdateWithTx(tx, false)
-		})
+		return bindEmailWithTx(tx, user, NormalizeEmail(email))
 	}); err != nil {
 		return err
 	}
 	return updateUserCache(*user)
+}
+
+func bindEmailWithTx(tx *gorm.DB, user *User, email string) error {
+	return withNormalizedEmailLock(tx, email, func(tx *gorm.DB) error {
+		if err := ensureEmailAvailableWithTx(tx, email, user.Id); err != nil {
+			return err
+		}
+		user.Email = email
+		return user.UpdateWithTx(tx, false)
+	})
 }
 
 func ensureEmailAvailableWithTx(tx *gorm.DB, email string, excludeUserID int) error {
@@ -1135,17 +1138,25 @@ func ResetUserPasswordByEmail(email string, password string) error {
 		return err
 	}
 	if err = DB.Transaction(func(tx *gorm.DB) error {
-		if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
-			return err
-		}
-		return tx.Model(&User{}).Where("id = ?", user.Id).Update("password", hashedPassword).Error
+		return setResetPasswordWithTx(tx, user.Id, hashedPassword)
 	}); err != nil {
 		return err
 	}
-	if err := PublishUserAuthCache(user.Id); err != nil {
+	return finishPasswordReset(user.Id)
+}
+
+func setResetPasswordWithTx(tx *gorm.DB, id int, hashedPassword string) error {
+	if _, err := IncrementUserAuthVersionWithTx(tx, id); err != nil {
 		return err
 	}
-	_, err = RevokeAllUserSessions(user.Id, "password_reset")
+	return tx.Model(&User{}).Where("id = ?", id).Update("password", hashedPassword).Error
+}
+
+func finishPasswordReset(id int) error {
+	if err := PublishUserAuthCache(id); err != nil {
+		return err
+	}
+	_, err := RevokeAllUserSessions(id, "password_reset")
 	return err
 }
 
