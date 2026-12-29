@@ -420,6 +420,7 @@ export type RelayTrafficTotals = {
   upstream_in: number
   upstream_out: number
   image_bytes: number
+  repeated_image_bytes: number
   compression_saved: number
   upload_saved: number
   forward_saved: number

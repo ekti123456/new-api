@@ -25,19 +25,20 @@ type RelayTrafficKey struct {
 }
 
 type RelayTrafficTotals struct {
-	Requests         int64 `json:"requests"`
-	Failures         int64 `json:"failures"`
-	WSRequests       int64 `json:"ws_requests"`
-	ClientIn         int64 `json:"client_in"`
-	UpstreamOut      int64 `json:"upstream_out"`
-	UpstreamIn       int64 `json:"upstream_in"`
-	ClientOut        int64 `json:"client_out"`
-	CompressionSaved int64 `json:"compression_saved"`
-	ImageBytes       int64 `json:"image_bytes"`
-	UploadSaved      int64 `json:"upload_saved"`
-	ForwardSaved     int64 `json:"forward_saved"`
-	Reused           int64 `json:"reused"`
-	Misses           int64 `json:"misses"`
+	RepeatedImageBytes int64 `json:"repeated_image_bytes" gorm:"not null;default:0"`
+	Requests           int64 `json:"requests"`
+	Failures           int64 `json:"failures"`
+	WSRequests         int64 `json:"ws_requests"`
+	ClientIn           int64 `json:"client_in"`
+	UpstreamOut        int64 `json:"upstream_out"`
+	UpstreamIn         int64 `json:"upstream_in"`
+	ClientOut          int64 `json:"client_out"`
+	CompressionSaved   int64 `json:"compression_saved"`
+	ImageBytes         int64 `json:"image_bytes"`
+	UploadSaved        int64 `json:"upload_saved"`
+	ForwardSaved       int64 `json:"forward_saved"`
+	Reused             int64 `json:"reused"`
+	Misses             int64 `json:"misses"`
 }
 
 type RelayTrafficHour struct {
@@ -74,6 +75,7 @@ func (s *RelayTrafficTotals) add(t RelayTrafficTotals) {
 	s.UpstreamIn += t.UpstreamIn
 	s.ClientOut += t.ClientOut
 	s.ImageBytes += t.ImageBytes
+	s.RepeatedImageBytes += t.RepeatedImageBytes
 	s.CompressionSaved += t.CompressionSaved
 	s.UploadSaved += t.UploadSaved
 	s.ForwardSaved += t.ForwardSaved
@@ -83,7 +85,7 @@ func (s *RelayTrafficTotals) add(t RelayTrafficTotals) {
 
 var trafficColumns = []string{
 	"requests", "failures", "ws_requests", "client_in", "upstream_out", "upstream_in", "client_out",
-	"image_bytes", "compression_saved", "upload_saved", "forward_saved", "reused", "misses",
+	"image_bytes", "repeated_image_bytes", "compression_saved", "upload_saved", "forward_saved", "reused", "misses",
 }
 
 // Multiple gateway instances can flush the same hour and session concurrently.
@@ -202,7 +204,7 @@ func RecordRelayTraffic(t *common.Traffic, failed bool) {
 	}
 	key := RelayTrafficKey{time.Now().Truncate(time.Hour).Unix(), t.UserID, t.Session}
 	row := RelayTrafficTotals{Requests: 1, ClientIn: t.ClientIn.Load(), ClientOut: t.ClientOut.Load(),
-		UpstreamIn: t.UpstreamIn.Load(), UpstreamOut: t.UpstreamOut.Load(), ImageBytes: t.Images.Load(), CompressionSaved: t.CompressionSaved.Load(),
+		UpstreamIn: t.UpstreamIn.Load(), UpstreamOut: t.UpstreamOut.Load(), ImageBytes: t.Images.Load(), RepeatedImageBytes: t.RepeatedImages.Load(), CompressionSaved: t.CompressionSaved.Load(),
 		UploadSaved: t.UploadSaved.Load(), ForwardSaved: t.ForwardSaved.Load(), Reused: t.Reused.Load(), Misses: t.Misses.Load()}
 	if t.WebSocket {
 		row.WSRequests = 1

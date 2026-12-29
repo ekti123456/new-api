@@ -37,6 +37,7 @@ function fixture(q: RelayTrafficQuery): RelayTrafficData {
     upstream_in: 600,
     client_out: 400,
     image_bytes: 4200,
+    repeated_image_bytes: 3100,
     compression_saved: 800,
     upload_saved: 2000,
     forward_saved: 2600,
@@ -102,6 +103,10 @@ describe('Relay traffic panel', () => {
     expect(screen.getByText('4.6 KB')).toBeVisible()
     const table = within(screen.getByRole('table'))
     expect(table.getByText('2.6 KB')).toBeVisible()
+    expect(
+      table.getByRole('columnheader', { name: 'Repeated images' })
+    ).toBeVisible()
+    expect(table.getByText('3.1 KB')).toBeVisible()
     expect(table.getByText('2 KB')).toBeVisible()
     expect(table.getByText('800 B')).toBeVisible()
     expect(table.getByText('6')).toBeVisible()

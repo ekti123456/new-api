@@ -99,6 +99,7 @@ type ImageSlot struct {
 	Item, Part int
 	List       string
 	Start, End int
+	Bytes      int
 }
 
 // Only admit unambiguous fields. Some JSON readers use the first value of
@@ -184,7 +185,7 @@ func VisitImages(body []byte, visit func(ImageSlot)) int64 {
 			}
 			total += int64(len(value.Str))
 			if visit != nil {
-				visit(ImageSlot{i, j, key, at, end})
+				visit(ImageSlot{i, j, key, at, end, len(value.Str)})
 			}
 			last = end
 			return true

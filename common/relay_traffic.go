@@ -23,6 +23,7 @@ type Traffic struct {
 	AccessURL                                         string
 	PendingCompression, CompressionSaved              atomic.Int64
 	ClientIn, UpstreamOut, UpstreamIn, ClientOut      atomic.Int64
+	RepeatedImages                                    atomic.Int64
 	UploadSaved, ForwardSaved, Images, Reused, Misses atomic.Int64
 	Session                                           string
 	Route                                             string

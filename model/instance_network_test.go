@@ -141,3 +141,62 @@ func TestNetworkNotificationAtomicity(t *testing.T) {
 	_, err = SetInstanceNetworkPolicy(ctx, "n", p, now)
 	require.Error(t, err)
 }
+
+func TestNetworkRollingUpdateCountsBothPodsOnce(t *testing.T) {
+	db := setupNetworkDB(t)
+	start := time.Date(2026, 12, 29, 15, 15, 58, 0, time.UTC)
+	makeSample := func(epoch string, sec, rx, tx int64) NetworkSample {
+		return NetworkSample{Name: "worker", Epoch: epoch, StartedAt: 42, At: start.Add(time.Duration(sec) * time.Second), Counters: []InterfaceBytes{{Name: "eth0", Index: 2, Received: rx, Sent: tx}}}
+	}
+	write := func(s NetworkSample) { require.NoError(t, RecordInstanceNetwork(t.Context(), s)) }
+	write(makeSample("old", 0, 0, 0))
+	const rx, tx = 192180000000, 68940000000
+	write(makeSample("old", 1, rx, tx))
+	// Overlap for the 37 samples observed on the worker. Include ties in
+	// both process start and sample times, as well as a delayed duplicate.
+	for i := int64(1); i <= 37; i++ {
+		write(makeSample("new", i+1, i*100, i*200))
+		write(makeSample("old", i+1, rx+i, tx+i))
+	}
+	write(makeSample("new", 7, 600, 1200))
+	write(makeSample("new", 44, 4300, 8600))
+	write(makeSample("old", 45, rx+40, tx+41))
+	write(makeSample("new", 45, 4400, 8800))
+	var row InstanceNetwork
+	require.NoError(t, db.First(&row).Error)
+	require.Equal(t, "new", row.DeviceEpoch)
+	require.Equal(t, int64(rx+40+4400), row.TotalIn)
+	require.Equal(t, int64(tx+41+8800), row.TotalOut)
+	require.Equal(t, row.TotalIn, row.CycleIn)
+	require.Equal(t, row.TotalOut, row.CycleOut)
+	require.Equal(t, int64(100), row.InPerSecond)
+	require.Equal(t, int64(200), row.OutPerSecond)
+}
+
+func TestNetworkLegacyWriterAndCycleRollover(t *testing.T) {
+	n := InstanceNetwork{NetworkPolicy: NetworkPolicy{ResetDay: 1, Direction: NetworkBoth}}
+	now := time.Date(2026, 12, 31, 23, 59, 57, 0, time.UTC)
+	s := NetworkSample{Name: "node", StartedAt: 50, Epoch: "old", At: now, Counters: []InterfaceBytes{{Name: "eth0", Index: 2, Received: 1000}}}
+	require.NoError(t, n.apply(s))
+	fresh := NetworkSample{Name: "node", StartedAt: 51, Epoch: "new", At: now.Add(time.Second), Counters: []InterfaceBytes{{Name: "eth0", Index: 2, Received: 20}}}
+	require.NoError(t, n.apply(fresh))
+	require.Equal(t, "old", n.DeviceEpoch)
+	// An old binary reads only the original columns, ignoring OtherEpochs.
+	s.At = now.Add(2 * time.Second)
+	s.Counters[0].Received = 1010
+	require.NoError(t, n.applyCounters(s))
+	require.Equal(t, int64(30), n.used())
+	fresh.At = now.Add(3 * time.Second)
+	fresh.Counters[0].Received = 25
+	require.NoError(t, n.apply(fresh))
+	require.Equal(t, int64(5), n.used())
+	s.At = now.Add(2500 * time.Millisecond)
+	s.Counters[0].Received = 1020
+	require.NoError(t, n.apply(s))
+	require.Equal(t, int64(5), n.used())
+	fresh.At = now.Add(10 * time.Second)
+	fresh.Counters[0].Received = 30
+	require.NoError(t, n.apply(fresh))
+	require.Equal(t, int64(10), n.used())
+	require.Equal(t, int64(1040), n.TotalIn)
+}

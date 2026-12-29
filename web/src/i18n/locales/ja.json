@@ -44,6 +44,7 @@
     "Client upload": "クライアント送信",
     "From upstream": "上流から受信",
     "Client download": "クライアント受信",
+    "Repeated images": "重複画像",
     "Inline images": "埋め込み画像",
     "Upload reuse savings": "アップロード削減",
     "Relay reuse savings": "転送量削減",

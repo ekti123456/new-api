@@ -181,6 +181,7 @@ export function RelayTrafficPanel({ username }: { username?: string }) {
   ]
   const imageColumns: Column[] = [
     { label: t('Inline images'), value: (r) => r.image_bytes },
+    { label: t('Repeated images'), value: (r) => r.repeated_image_bytes ?? 0 },
     { label: t('Compression savings'), value: (r) => r.compression_saved },
     { label: t('Upload reuse savings'), value: (r) => r.upload_saved },
     { label: t('Relay reuse savings'), value: (r) => r.forward_saved },

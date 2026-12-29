@@ -52,6 +52,7 @@ type InstanceNetwork struct {
 	Interfaces    string `json:"interfaces" gorm:"type:text"`
 	DeviceEpoch   string `json:"-" gorm:"size:64"`
 	Counters      string `json:"-" gorm:"type:text"`
+	OtherEpochs   string `json:"-" gorm:"type:text"`
 	SampledAt     int64  `json:"sampled_at_ms"`
 	ProcessStart  int64  `json:"-"`
 	TotalIn       int64  `json:"total_in"`
@@ -146,7 +147,72 @@ type NetworkSample struct {
 	Counters    []InterfaceBytes
 }
 
+type networkBaseline struct {
+	At      int64  `json:"at"`
+	Start   int64  `json:"start"`
+	Reading string `json:"reading"`
+}
+
+// Keep the current reporter's columns stable while it drains. This also lets
+// a previous application version submit deltas during the rolling upgrade.
+// All baselines and their common totals share the node row lock.
 func (n *InstanceNetwork) apply(sample NetworkSample) error {
+	at := sample.At.UnixMilli()
+	if n.SampledAt != 0 && sample.At.Unix() < n.CycleStart {
+		return nil
+	}
+	if n.SampledAt == 0 || sample.Epoch == n.DeviceEpoch {
+		if n.SampledAt != 0 && (at <= n.SampledAt || sample.StartedAt < n.ProcessStart) {
+			return nil
+		}
+		return n.applyCounters(sample)
+	}
+	others := make(map[string]networkBaseline)
+	if n.OtherEpochs != "" {
+		if err := common.UnmarshalJsonStr(n.OtherEpochs, &others); err != nil {
+			return err
+		}
+	}
+	prev, known := others[sample.Epoch]
+	if at <= prev.At || sample.StartedAt < prev.Start ||
+		(!known && (sample.StartedAt < n.ProcessStart || at < n.SampledAt)) {
+		return nil
+	}
+	next := *n
+	if known {
+		next.DeviceEpoch, next.ProcessStart = sample.Epoch, prev.Start
+		next.SampledAt, next.Counters = prev.At, prev.Reading
+	}
+	if err := next.applyCounters(sample); err != nil {
+		return err
+	}
+	if at-n.SampledAt > NetworkStaleAfter.Milliseconds() && sample.StartedAt >= n.ProcessStart {
+		delete(others, sample.Epoch)
+		others[n.DeviceEpoch] = networkBaseline{n.SampledAt, n.ProcessStart, n.Counters}
+		*n = next
+	} else {
+		others[sample.Epoch] = networkBaseline{at, sample.StartedAt, next.Counters}
+		n.TotalIn, n.TotalOut = next.TotalIn, next.TotalOut
+		n.CycleStart, n.CycleIn, n.CycleOut = next.CycleStart, next.CycleIn, next.CycleOut
+		n.CarryBytes, n.Notified = next.CarryBytes, next.Notified
+	}
+	for epoch, reading := range others {
+		if at-reading.At > (24*time.Hour).Milliseconds() && reading.Start < n.ProcessStart {
+			delete(others, epoch)
+		}
+	}
+	raw, err := common.Marshal(others)
+	if err != nil {
+		return err
+	}
+	if len(raw) > 60000 {
+		return errors.New("too many overlapping network reporters")
+	}
+	n.OtherEpochs = string(raw)
+	return nil
+}
+
+func (n *InstanceNetwork) applyCounters(sample NetworkSample) error {
 	if len(sample.Counters) == 0 || sample.At.IsZero() {
 		return errors.New("no interface sample")
 	}
@@ -268,9 +334,6 @@ func RecordInstanceNetwork(ctx context.Context, sample NetworkSample) error {
 		}
 		if err != nil {
 			return err
-		}
-		if sample.At.UnixMilli() <= n.SampledAt || (sample.StartedAt < n.ProcessStart && sample.Epoch == n.DeviceEpoch) {
-			return nil
 		}
 		if err = n.apply(sample); err != nil {
 			return err

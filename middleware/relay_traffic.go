@@ -6,7 +6,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/imagewire"
 	"github.com/gin-gonic/gin"
 )
 
@@ -32,13 +31,15 @@ func RelayTraffic() gin.HandlerFunc {
 // network or a spilled file just to classify inline images.
 func observeBufferedImages(c *gin.Context) {
 	t := common.RequestTraffic(c)
-	if t == nil || t.UserID <= 0 || (t.Images.Load() != 0 && t.CompressionSaved.Load() == 0) || c.FullPath() != "/v1/responses" || t.ClientMiss {
+	if t == nil || t.UserID <= 0 || c.FullPath() != "/v1/responses" || t.ClientMiss {
 		return
 	}
 	v, _ := c.Get(common.KeyBodyStorage)
 	if stored, ok := v.(common.BodyStorage); ok && !stored.IsDisk() && stored.Size() >= 4096 {
 		if raw, err := stored.Bytes(); err == nil {
-			t.Images.Store(imagewire.Scan(raw).Bytes)
+			total, repeated := recentImages.observe(t.Session, raw)
+			t.Images.Store(total)
+			t.RepeatedImages.Store(repeated)
 		}
 	}
 }
