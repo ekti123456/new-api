@@ -80,12 +80,20 @@ type responsesWSControl struct {
 	eventID, streamID string
 }
 
+type responsesWSInterrupt struct {
+	Type       string `json:"type"`
+	ResponseID string `json:"response_id"`
+	Mode       string `json:"mode"`
+	StreamID   string `json:"stream_id,omitempty"`
+}
+
 // Only the request worker reads or changes billing state. Socket readers pass
 // bounded messages to it; cancellation never performs an independent refund.
 type responsesWSCallState struct {
 	traffic     common.Traffic
 	inbox       chan responsesWSMessage
 	controls    chan responsesWSControl
+	interrupts  chan responsesWSInterrupt
 	done        chan struct{}
 	settling    bool // guarded by session.stateMu
 	closeAfter  bool
@@ -114,15 +122,16 @@ type responsesWSSession struct {
 
 	// These fields belong to the serial request worker and describe the actual
 	// established connection. Per-request token/user data is never stored here.
-	lastResponseID  string
-	lockedModel     string
-	lockedChannelID int
-	lockedGroup     string
-	lockedKey       string
-	lockedKeyIndex  int
-	lockedContext   map[appconstant.ContextKey]any
-	lockedRoute     dto.AdvancedCustomRoute
-	lockedPolicy    *relaychannel.NewAPIPolicyConnection
+	lastResponseID       string
+	lockedModel          string
+	lockedChannelID      int
+	lockedGroup          string
+	lockedKey            string
+	lockedKeyIndex       int
+	lockedContext        map[appconstant.ContextKey]any
+	lockedRoute          dto.AdvancedCustomRoute
+	lockedPolicy         *relaychannel.NewAPIPolicyConnection
+	interruptUnsupported bool
 }
 
 func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner ResponsesWSRequestRunner, admitted ...*wsmanager.ResponsesSession) *types.NewAPIError {
@@ -166,6 +175,28 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(err))
 			continue
 		}
+		if eventType == "response.interrupt" {
+			var control responsesWSInterrupt
+			if common.Unmarshal(message, &control) != nil || control.ResponseID == "" || len(control.ResponseID) > 512 {
+				s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(errors.New("invalid interrupt response_id")))
+				continue
+			}
+			control.StreamID = streamID
+			if state := s.getCurrent(); state != nil {
+				state.traffic.ClientIn.Add(int64(len(message)))
+				// An interrupt racing the terminal must get a reply even if the
+				// worker has already left its receive loop.
+				select {
+				case state.interrupts <- control:
+					continue
+				case <-state.done:
+				case <-s.ctx.Done():
+					return nil
+				}
+			}
+			s.rejectInterrupt(control, "response_not_active")
+			continue
+		}
 		if eventType != responsesWSEventTypeResponseCreate {
 			// Controls are owned by the active request too. In particular a cancel
 			// arriving during authentication must not precede its upstream create.
@@ -184,7 +215,10 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			}
 			continue
 		}
-		state := &responsesWSCallState{inbox: make(chan responsesWSMessage), controls: make(chan responsesWSControl, 1), done: make(chan struct{})}
+		state := &responsesWSCallState{
+			inbox: make(chan responsesWSMessage), controls: make(chan responsesWSControl, 1),
+			interrupts: make(chan responsesWSInterrupt), done: make(chan struct{}),
+		}
 		if !s.tryReserveCurrent(state) {
 			if s.ctx.Err() != nil {
 				return nil
@@ -440,6 +474,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
 			s.lockedPolicy = relaychannel.CaptureNewAPIPolicyConnection(c)
+			s.interruptUnsupported = c.GetBool("codex_interrupt_unsupported")
 			if err := s.writeCreate(c, info, payload); err != nil {
 				state.closeAfter = true
 				return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -499,6 +534,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	var pendingControl []byte
 	var sentControl []byte
 	var responseID string
+	var createdID string
+	interrupted := false
 	cancelSent := false
 	for {
 		select {
@@ -522,6 +559,15 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			if err := common.Unmarshal(incoming.body, &event); err != nil {
 				info.StreamStatus.RecordError("invalid upstream websocket event")
 			} else {
+				if event.Type == "response.interrupt.accepted" || event.Type == "response.interrupt.failed" {
+					// Acknowledgements are controls, never usage or a terminal.
+					if interrupted && event.ResponseID == createdID && (event.StreamID == "" || event.StreamID == create.StreamID) {
+						if err := s.writeCallClient(state, incoming.kind, relaychannel.SanitizeCodexDispatchWebSocketMessage(c, incoming.body)); err != nil {
+							s.shutdown()
+						}
+					}
+					continue
+				}
 				if event.Type != "error" && event.StreamID != "" && event.StreamID != create.StreamID {
 					if err := s.writeCallClient(state, incoming.kind, incoming.body); err != nil {
 						s.shutdown()
@@ -594,6 +640,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					} else if event.ResponseID != "" {
 						responseID = event.ResponseID
 					}
+					if event.Type == "response.created" {
+						createdID = responseID
+					}
 				}
 			}
 			switch event.Type {
@@ -642,9 +691,25 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				sentControl = body
 			}
+		case interrupt := <-state.interrupts:
+			switch {
+			case interrupt.ResponseID != createdID || (interrupt.StreamID != "" && interrupt.StreamID != create.StreamID):
+				s.rejectInterrupt(interrupt, "response_not_active")
+			case s.interruptUnsupported || interrupt.Mode != "discard_partial_items":
+				s.rejectInterrupt(interrupt, "interrupt_not_supported")
+			case interrupted || pendingControl != nil || sentControl != nil:
+				s.rejectInterrupt(interrupt, "interrupt_already_pending")
+			default:
+				interrupt.StreamID = create.StreamID
+				body, _ := common.Marshal(interrupt)
+				if err := s.writeTarget(websocket.TextMessage, body); err != nil {
+					s.shutdown()
+				}
+				interrupted = true
+			}
 		case control := <-state.controls:
 			state.traffic.ClientIn.Add(int64(len(control.body)))
-			if pendingControl != nil || sentControl != nil {
+			if interrupted || pendingControl != nil || sentControl != nil {
 				s.sendError(control.eventID, control.streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
 				continue
 			}
@@ -934,6 +999,18 @@ func (s *responsesWSSession) writeClient(kind int, message []byte) error {
 		return err
 	}
 	return s.client.WriteMessage(kind, message)
+}
+
+func (s *responsesWSSession) rejectInterrupt(control responsesWSInterrupt, code string) {
+	event := gin.H{"type": "response.interrupt.failed", "response_id": control.ResponseID,
+		"error": gin.H{"code": code, "message": "Cannot interrupt this response"}}
+	if control.StreamID != "" {
+		event["stream_id"] = control.StreamID
+	}
+	body, _ := common.Marshal(event)
+	if s.writeClient(websocket.TextMessage, body) != nil {
+		s.shutdown()
+	}
 }
 
 func (s *responsesWSSession) sendError(eventID, streamID string, apiErr *types.NewAPIError) {

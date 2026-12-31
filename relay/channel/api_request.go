@@ -516,6 +516,10 @@ func dialChannelWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, han
 	}
 	c.Set("codex_review_frames", version == "v1" || version == "v2")
 	c.Set("codex_signed_rounds", version == "v2")
+	// Older Codex2 gateways interpret any extra client frame as a new turn.
+	c.Set("codex_interrupt_unsupported", policyResponse != nil &&
+		(requestContext.Secret != "" || policyResponse.Header.Get("X-Codex2API-Policy-Event-ID") != "") &&
+		policyResponse.Header.Get("X-Codex2API-Responses-Interrupt") != "v1")
 	if policyResponse != nil && policyRequest.URL != nil {
 		model.UpdateUserSessionWindowFromHeader(info.UserId, policyRequest.URL.Scheme+"://"+policyRequest.URL.Host, policyResponse.Header)
 	}

@@ -725,6 +725,63 @@ func TestResponsesWebSocketFailedTurnDoesNotPolluteNextCacheReceipt(t *testing.T
 	}
 }
 
+func TestResponsesWebSocketInterruptIsScopedAndDoesNotEndTurn(t *testing.T) {
+	for _, outcome := range []string{"accepted", "failed"} {
+		t.Run(outcome, func(t *testing.T) {
+			const interrupt = `{"type":"response.interrupt","response_id":"active","mode":"discard_partial_items"}`
+			f := newResponsesWSBillingTest(t, `tier("base", p * 2)`, func(ws *websocket.Conn, _ *http.Request) {
+				for _, id := range []string{"active", "next"} {
+					_, body, err := ws.ReadMessage()
+					if !assert.NoError(t, err) || !assert.Contains(t, string(body), `"type":"response.create"`) {
+						return
+					}
+					if id == "active" {
+						if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"active"}}`))) {
+							return
+						}
+						_, ctrl, err := ws.ReadMessage()
+						if !assert.NoError(t, err) || !assert.JSONEq(t, interrupt, string(ctrl)) {
+							return
+						}
+						if !assert.NoError(t, ws.WriteJSON(map[string]string{"type": "response.interrupt." + outcome, "response_id": id})) {
+							return
+						}
+					}
+					if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"`+id+`","status":"completed","usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11}}}`))) {
+						return
+					}
+				}
+				_, _, _ = ws.ReadMessage()
+			})
+			send := func(raw string) {
+				t.Helper()
+				require.NoError(t, f.client.WriteMessage(websocket.TextMessage, []byte(raw)))
+			}
+			const create = `{"type":"response.create","model":"ws-billing","input":"hi"}`
+			send(create)
+			require.Equal(t, "response.created", readResponsesWSTestEvent(t, f.client)["type"])
+			send(`{"type":"response.interrupt","response_id":"foreign","mode":"discard_partial_items"}`)
+			rejected := readResponsesWSTestEvent(t, f.client)
+			require.Equal(t, "response.interrupt.failed", rejected["type"])
+			assert.Equal(t, "foreign", rejected["response_id"])
+			send(`{"type":"response.interrupt","response_id":"active","mode":"discard_partial_items","stream_id":"other"}`)
+			require.Equal(t, "response.interrupt.failed", readResponsesWSTestEvent(t, f.client)["type"])
+			send(interrupt)
+			ack := readResponsesWSTestEvent(t, f.client)
+			require.Equal(t, "response.interrupt."+outcome, ack["type"])
+			assert.Equal(t, "active", ack["response_id"])
+			require.Equal(t, "response.completed", readResponsesWSTestEvent(t, f.client)["type"])
+			send(interrupt)
+			require.Equal(t, "response.interrupt.failed", readResponsesWSTestEvent(t, f.client)["type"])
+			send(create)
+			require.Equal(t, "response.completed", readResponsesWSTestEvent(t, f.client)["type"])
+			f.closeAndWait(t)
+			assert.EqualValues(t, 1, f.connections.Load())
+			assertResponsesWSAccounting(t, f, []int{10, 10})
+		})
+	}
+}
+
 func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {
 	complete := make(chan struct{})
 	defer close(complete)
