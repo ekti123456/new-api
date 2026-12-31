@@ -59,12 +59,13 @@ type responsesWSCreateRequest struct {
 }
 
 type responsesWSErrorEvent struct {
-	Type       string             `json:"type"`
-	Status     int                `json:"status"`
-	EventID    string             `json:"event_id,omitempty"`
-	StreamID   string             `json:"stream_id,omitempty"`
-	ResponseID string             `json:"response_id,omitempty"`
-	Error      *types.OpenAIError `json:"error"`
+	WindowRetry string             `json:"__newapi_window_retry,omitempty"`
+	Type        string             `json:"type"`
+	Status      int                `json:"status"`
+	EventID     string             `json:"event_id,omitempty"`
+	StreamID    string             `json:"stream_id,omitempty"`
+	ResponseID  string             `json:"response_id,omitempty"`
+	Error       *types.OpenAIError `json:"error"`
 }
 
 type responsesWSMessage struct {
@@ -307,6 +308,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	var socketErr *types.NewAPIError
 	billingPrepared := false
 	var finishWindowBilling func(bool)
+	var retryPayload []byte
 	defer func() {
 		err := apiErr
 		if err == nil {
@@ -388,9 +390,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if apiErr != nil {
 			return apiErr
 		}
-		if err := s.writeCreate(c, info, payload); err != nil {
+		if info.WindowBilling != nil {
+			retryPayload = payload
+		}
+		if writeErr := s.writeCreate(c, info, payload); writeErr != nil {
 			state.closeAfter = true
-			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			return writeErr
 		}
 	} else {
 		retry := &service.RetryParam{Ctx: c, TokenGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), ModelName: modelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
@@ -475,9 +480,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			s.lockedPolicy = relaychannel.CaptureNewAPIPolicyConnection(c)
 			s.interruptUnsupported = c.GetBool("codex_interrupt_unsupported")
-			if err := s.writeCreate(c, info, payload); err != nil {
+			if info.WindowBilling != nil {
+				retryPayload = payload
+			}
+			if writeErr := s.writeCreate(c, info, payload); writeErr != nil {
 				state.closeAfter = true
-				return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+				return writeErr
 			}
 			s.lockedModel, s.lockedChannelID, s.lockedGroup = modelName, channel.Id, info.UsingGroup
 			s.lockedKey, s.lockedKeyIndex = info.ApiKey, info.ChannelMultiKeyIndex
@@ -548,6 +556,44 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				state.closeReason = "upstream_closed"
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
+			}
+			// Retain the exact create only until the first inbound frame.
+			// Never replay a partial stream or a send with an unknown outcome.
+			if retryPayload != nil {
+				payload := retryPayload
+				retryPayload = nil
+				if !accepted && pendingControl == nil && sentControl == nil && len(state.controls) == 0 && c.Request.Context().Err() == nil && s.ctx.Err() == nil && s.canRenewWindow(incoming.body, create.StreamID) {
+					finishWindowBilling = nil // RefreshWindowBilling releases the old reservation.
+					refreshed, err := relaychannel.RefreshWindowBilling(c, info)
+					if err != nil {
+						return responsesWSWindowError(err)
+					}
+					finishWindowBilling = refreshed
+					if info.WindowBilling == nil {
+						return responsesWSWindowError(errors.New("missing refreshed window authorization"))
+					}
+					if apiErr = prepareRequestBilling(c, info, true); apiErr != nil {
+						return apiErr
+					}
+					if c.Request.Context().Err() != nil || s.ctx.Err() != nil || len(state.controls) != 0 {
+						return types.NewError(context.Canceled, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
+					}
+					info.RetryIndex++
+					if writeErr := s.writeCreate(c, info, payload); writeErr != nil {
+						state.closeAfter = true
+						return writeErr
+					}
+					continue
+				}
+			}
+			// Never expose an internal retry receipt to a client or plugin,
+			// including a late or untrusted receipt that cannot trigger retry.
+			if bytes.Contains(incoming.body, []byte(`"__newapi_window_retry"`)) {
+				var raw map[string]json.RawMessage
+				if common.Unmarshal(incoming.body, &raw) == nil && raw["__newapi_window_retry"] != nil {
+					delete(raw, "__newapi_window_retry")
+					incoming.body, _ = common.Marshal(raw)
+				}
 			}
 			info.SetFirstResponseTime()
 			var event struct {
@@ -951,13 +997,16 @@ func (s *responsesWSSession) setTarget(target *websocket.Conn) bool {
 	return true
 }
 
-func (s *responsesWSSession) writeCreate(c *gin.Context, info *relaycommon.RelayInfo, payload []byte) error {
+func (s *responsesWSSession) writeCreate(c *gin.Context, info *relaycommon.RelayInfo, payload []byte) *types.NewAPIError {
 	frame, err := s.lockedPolicy.ReviewFrameWithInfo(c, payload, info)
-	if err != nil {
-		return err
+	if errors.Is(err, relaychannel.ErrWSWindowReconnect) {
+		return types.NewErrorWithStatusCode(err, "window_reconnect_required", http.StatusConflict, types.ErrOptionWithSkipRetry())
 	}
-	if err := s.writeTarget(websocket.TextMessage, frame); err != nil {
-		return err
+	if err == nil {
+		err = s.writeTarget(websocket.TextMessage, frame)
+	}
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 	}
 	if flow := common.RequestTraffic(c); flow != nil {
 		flow.CompressionSaved.Add(flow.PendingCompression.Swap(0))
@@ -1179,6 +1228,7 @@ func buildResponsesWSCreateEvent(jsonData []byte, generate json.RawMessage, stre
 	// The normalized body never carries stream_id; a channel parameter
 	// override may inject one, and it must not shadow the envelope's value.
 	delete(event, "__newapi_review")
+	delete(event, "__newapi_window_retry")
 	delete(event, "__newapi_policy_event_id")
 	delete(event, "stream_id")
 	if streamID != "" {
@@ -1275,16 +1325,27 @@ func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *serv
 	return channel, nil
 }
 
+func (s *responsesWSSession) canRenewWindow(body []byte, streamID string) bool {
+	var event responsesWSErrorEvent
+	return bytes.Contains(body, []byte(`"__newapi_window_retry"`)) && common.Unmarshal(body, &event) == nil &&
+		event.Type == "error" && event.Status == http.StatusBadRequest && event.ResponseID == "" && event.StreamID == streamID &&
+		event.Error != nil && event.Error.Code == "window_billing_refresh_required" && s.lockedPolicy.ConsumeWindowRetry(event.WindowRetry)
+}
+
 func prepareResponsesWSWindow(c *gin.Context, info *relaycommon.RelayInfo) (func(bool), *types.NewAPIError) {
 	finish, err := relaychannel.PrepareWindowBilling(c, info)
 	if err == nil {
 		return finish, nil
 	}
+	return finish, responsesWSWindowError(err)
+}
+
+func responsesWSWindowError(err error) *types.NewAPIError {
 	var denied *relaychannel.WindowAdmissionDenied
 	if errors.As(err, &denied) {
-		return finish, types.NewErrorWithStatusCode(err, "session_creation_limit_exceeded", http.StatusBadRequest, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		return types.NewErrorWithStatusCode(err, "session_creation_limit_exceeded", http.StatusBadRequest, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 	}
-	return finish, types.NewErrorWithStatusCode(err, "window_service_unavailable", http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	return types.NewErrorWithStatusCode(err, "window_service_unavailable", http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 }
 
 // reloadResponsesWSCreate decodes a create body the request plugins' ingress

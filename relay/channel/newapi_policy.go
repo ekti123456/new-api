@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -90,10 +91,14 @@ type newAPIPolicyRequestContext struct {
 // NewAPIPolicyConnection keeps the verified handshake binding for a persistent
 // WebSocket. Attempt recorders are renewed for every authenticated client call.
 type NewAPIPolicyConnection struct {
-	request      newAPIPolicyRequestContext
-	reviewFrames bool
-	signedRounds bool
-	nextTurn     int64
+	request          newAPIPolicyRequestContext
+	reviewFrames     bool
+	signedRounds     bool
+	windowRounds     bool
+	windowScope      string
+	handshakeGrantID string
+	windowProof      string
+	nextTurn         int64
 }
 
 func CaptureNewAPIPolicyConnection(c *gin.Context) *NewAPIPolicyConnection {
@@ -106,8 +111,17 @@ func CaptureNewAPIPolicyConnection(c *gin.Context) *NewAPIPolicyConnection {
 		return nil
 	}
 	request.ErrorAttempt, request.DispatchAttempt = nil, nil
-	return &NewAPIPolicyConnection{request: request, reviewFrames: c.GetBool("codex_review_frames"), signedRounds: c.GetBool("codex_signed_rounds")}
+	return &NewAPIPolicyConnection{
+		request:          request,
+		reviewFrames:     c.GetBool("codex_review_frames"),
+		signedRounds:     c.GetBool("codex_signed_rounds"),
+		windowRounds:     c.GetBool("codex_window_rounds"),
+		windowScope:      c.GetString("window_billing_scope"),
+		handshakeGrantID: c.GetString("codex_handshake_grant_id"),
+	}
 }
+
+var ErrWSWindowReconnect = errors.New("websocket window authorization changed, reconnect required")
 
 // ReviewFrame signs the exact outgoing create against this handshake and turn.
 func (connection *NewAPIPolicyConnection) ReviewFrame(c *gin.Context, body []byte) ([]byte, error) {
@@ -117,7 +131,22 @@ func (connection *NewAPIPolicyConnection) ReviewFrame(c *gin.Context, body []byt
 // ReviewFrameWithInfo binds the local per-request log ID to this exact
 // create. Preserve the original handshake identity for policy responses.
 func (connection *NewAPIPolicyConnection) ReviewFrameWithInfo(c *gin.Context, body []byte, info *relaycommon.RelayInfo) ([]byte, error) {
-	if connection == nil || !connection.reviewFrames {
+	if connection == nil {
+		return body, nil
+	}
+	connection.windowProof = ""
+	if !connection.windowRounds {
+		// Older peers only see the grant sent during the upgrade. Do not
+		// dispatch under that grant when this turn has a different one.
+		id := ""
+		if info != nil && info.WindowBilling != nil {
+			id = info.WindowBilling.ID
+		}
+		if id != connection.handshakeGrantID {
+			return nil, ErrWSWindowReconnect
+		}
+	}
+	if !connection.reviewFrames {
 		return body, nil
 	}
 	enabled := common2.GetContextKeyBool(c, constant.ContextKeyCYBCodexReview)
@@ -134,19 +163,47 @@ func (connection *NewAPIPolicyConnection) ReviewFrameWithInfo(c *gin.Context, bo
 		}
 		link.Link = "signed_round"
 		fields["request_id"], fields["attempt"] = link.Request, link.Attempt
-		canonical = fmt.Sprintf("review-frame-v2\n%s\n%d\n%t\n%s\n%d\n%x", link.Handshake, connection.nextTurn, enabled, link.Request, link.Attempt, digest)
+		if connection.windowRounds {
+			if info == nil || info.ChannelMeta == nil || info.WindowBilling == nil ||
+				connection.windowScope == "" || connection.windowScope != c.GetString("window_billing_scope") ||
+				connection.request.UserID != info.UserId || connection.request.ChannelID != info.ChannelId {
+				return nil, ErrWSWindowReconnect
+			}
+			ticket := info.WindowBilling.Ticket
+			if len(ticket) == 0 || len(ticket) > 4096 || strings.ContainsAny(ticket, "\r\n") {
+				return nil, fmt.Errorf("invalid websocket window authorization")
+			}
+			fields["window_grant"] = ticket
+			canonical = fmt.Sprintf("review-frame-v3\n%s\n%d\n%t\n%s\n%d\n%x\n%x", link.Handshake, connection.nextTurn, enabled, link.Request, link.Attempt, sha256.Sum256([]byte(ticket)), digest)
+		} else {
+			canonical = fmt.Sprintf("review-frame-v2\n%s\n%d\n%t\n%s\n%d\n%x", link.Handshake, connection.nextTurn, enabled, link.Request, link.Attempt, digest)
+		}
 	} else {
 		canonical = fmt.Sprintf("review-frame-v1\n%s\n%d\n%t\n%x", link.Handshake, connection.nextTurn, enabled, digest)
 	}
-	fields["signature"] = newAPIHMAC(connection.request.Secret, canonical)
+	signature := newAPIHMAC(connection.request.Secret, canonical)
+	fields["signature"] = signature
 	result, err := sjson.SetBytes(body, "__newapi_review", fields)
 	if err == nil {
+		if connection.windowRounds {
+			connection.windowProof = newAPIHMAC(connection.request.Secret, "window-retry-v1\n"+signature)
+		}
 		connection.nextTurn++
 		if info != nil {
 			info.ResponsesRound = &link
 		}
 	}
 	return result, err
+}
+
+// Only the current signed create may be retried, and only on a verified
+// pre-dispatch refusal. A provider error with the same code is insufficient.
+func (connection *NewAPIPolicyConnection) ConsumeWindowRetry(proof string) bool {
+	if connection == nil || connection.windowProof == "" || !hmac.Equal([]byte(connection.windowProof), []byte(proof)) {
+		return false
+	}
+	connection.windowProof = ""
+	return true
 }
 
 func (connection *NewAPIPolicyConnection) Bind(c *gin.Context) {
@@ -183,6 +240,7 @@ type newAPIPolicyMeta struct {
 	UARouted               bool   `json:"ua_routed,omitempty"`
 	CYBReview              bool   `json:"cyb_review"`
 	ReviewFrames           bool   `json:"review_frames,omitempty"`
+	WindowRounds           bool   `json:"window_rounds,omitempty"`
 	SignedRounds           bool   `json:"signed_rounds,omitempty"`
 	SearchObservation      bool   `json:"search_observation,omitempty"`
 	SWReceipt              string `json:"sw_receipt,omitempty"`
@@ -434,6 +492,7 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	}
 	if info.WindowBilling != nil {
 		meta.WindowGrant = info.WindowBilling.Ticket
+		meta.WindowRounds = meta.SignedRounds
 	}
 	rootResolution := CodexRootSessionResolution{
 		RootID:       rootSession.rootID,

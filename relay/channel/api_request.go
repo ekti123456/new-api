@@ -514,8 +514,15 @@ func dialChannelWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, han
 	if err == nil && requestContext.Secret != "" && policyResponse != nil {
 		version = policyResponse.Header.Get("X-NewAPI-Review-Frames")
 	}
-	c.Set("codex_review_frames", version == "v1" || version == "v2")
-	c.Set("codex_signed_rounds", version == "v2")
+	grantID := ""
+	if info.WindowBilling != nil {
+		grantID = info.WindowBilling.ID
+	}
+	c.Set("codex_handshake_grant_id", grantID)
+	windowRounds := version == "v3" && info.WindowBilling != nil
+	c.Set("codex_review_frames", version == "v1" || version == "v2" || windowRounds)
+	c.Set("codex_signed_rounds", version == "v2" || windowRounds)
+	c.Set("codex_window_rounds", windowRounds)
 	// Older Codex2 gateways interpret any extra client frame as a new turn.
 	c.Set("codex_interrupt_unsupported", policyResponse != nil &&
 		(requestContext.Secret != "" || policyResponse.Header.Get("X-Codex2API-Policy-Event-ID") != "") &&

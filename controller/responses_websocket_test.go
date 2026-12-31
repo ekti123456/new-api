@@ -306,7 +306,7 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	saved := map[string]string{}
 	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
 		switch key {
-		case "billing_setting.billing_mode", "billing_setting.billing_expr", "group_ratio_setting.group_ratio", "perf_metrics_setting.enabled":
+		case "billing_setting.billing_mode", "billing_setting.billing_expr", "group_ratio_setting.group_ratio", "perf_metrics_setting.enabled", "window_expansion_setting.policy":
 			saved[key] = value
 		}
 		return nil
@@ -350,6 +350,9 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 		replyHeaders := http.Header{}
 		if r.Header.Get("X-NewAPI-Signature") != "" {
 			replyHeaders.Set("X-NewAPI-Review-Frames", "v1")
+			if wantsWindowRounds(r) {
+				replyHeaders.Set("X-NewAPI-Review-Frames", "v3")
+			}
 		}
 		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, replyHeaders)
 		if !assert.NoError(t, err) {
