@@ -378,9 +378,6 @@ func isCodexTurnPhaseRequestKind(requestKind string) bool {
 // subagent role remain the stored values, so a known Turn ID cannot acquire a
 // different routing privilege.
 func codexCompatibleTurnPhaseRole(resolution relaychannel.CodexRootSessionResolution, mappedRootID string, stored codexTurnRouteRole) (codexTurnRouteRole, bool) {
-	if !isCodexTurnPhaseRequestKind(stored.RequestKind) {
-		return codexTurnRouteRole{}, false
-	}
 	if resolution.IdentityConflict || !isCodexTurnPhaseRequestKind(resolution.RequestKind) {
 		return codexTurnRouteRole{}, false
 	}
@@ -390,6 +387,19 @@ func codexCompatibleTurnPhaseRole(resolution relaychannel.CodexRootSessionResolu
 		return codexTurnRouteRole{}, false
 	}
 	sameRoot := currentRootID != "" && strings.EqualFold(currentRootID, mappedRootID)
+	if !isCodexTurnPhaseRequestKind(stored.RequestKind) {
+		// A user-owned turn may start without request_kind, including on a
+		// related thread. Only an independently identified main user request
+		// may supply the missing label. Keep the original Redis claim intact.
+		if stored.RequestKind != "" || !stored.RootOwner || stored.ThreadSource != "user" ||
+			resolution.ThreadSource != "user" || resolution.RequestKind != "turn" ||
+			!sameRoot || resolution.ThreadID != currentRootID || resolution.SessionID != currentRootID ||
+			resolution.Related || resolution.ThreadSourceInvalid || resolution.TurnLineageConflict ||
+			resolution.ParentThreadPresent || resolution.ForkedFromID != "" || resolution.ParentTurnID != "" ||
+			(resolution.RootTurnID != "" && resolution.RootTurnID != resolution.TurnID) {
+			return codexTurnRouteRole{}, false
+		}
+	}
 	if currentRootID != "" && !sameRoot {
 		// Internal children can present their own leaf Thread as a temporary
 		// root and then recover the real root through their recorded Turn. This

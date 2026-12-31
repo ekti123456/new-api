@@ -28,6 +28,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -968,6 +969,81 @@ func TestCodexUserCompactionMayReuseComposerTurnID(t *testing.T) {
 	require.Equal(t, "user", mapping.ThreadSource)
 	require.Equal(t, "turn", mapping.RequestKind, "a request phase must not rewrite the durable Turn identity")
 	require.Empty(t, mapping.SubagentKind)
+}
+
+func TestCodexUserTurnKindArrivesAfterRootClaim(t *testing.T) {
+	channel, key, _ := setupCodexRootDistributorTest(t)
+	const (
+		root = "01a06021-0000-7000-8000-000000000451"
+		leaf = "01a06021-0000-7000-8000-000000000452"
+		turn = "01a06021-0000-7000-8000-000000000453"
+	)
+	for _, related := range []bool{false, true} {
+		t.Run(fmt.Sprintf("related_%t", related), func(t *testing.T) {
+			userID := 62456
+			if related {
+				userID++
+			}
+			first, w := codexMainRootContext(userID, 82456, channel.Id, root)
+			if related {
+				defer common.CleanupBodyStorage(first)
+				first.Request.Header.Set("Thread-Id", leaf)
+				first.Request.Header.Set("X-Client-Request-Id", leaf)
+				first.Request.Header.Set("X-Codex-Window-Id", leaf+":0")
+				first.Request.Header.Set("X-Codex-Parent-Thread-Id", root)
+			}
+			first.Request.Header.Set("X-Codex-Turn-Metadata", `{"thread_source":"user","turn_id":"`+turn+`"}`)
+			Distribute()(first)
+			require.Equal(t, http.StatusOK, w.Code)
+			before, _, found, err := service.ResolveCodexTurnRootBinding(t.Context(), userID, turn)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.True(t, before.RootOwner)
+			require.Equal(t, related, before.Related)
+			require.Empty(t, before.RequestKind)
+
+			for _, tc := range []struct {
+				name, session, kind, extra string
+				allow                      bool
+			}{
+				{"main_retry", root, "turn", "", true},
+				{"other_root", leaf, "turn", "", false},
+				{"unproven_root", "", "turn", "", false},
+				{"child_turn", root, "turn", `,"parent_turn_id":"` + leaf + `"`, false},
+				{"other_kind", root, "review", "", false},
+				{"main_after_rejections", root, "turn", "", true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					c, w := codexMainRootContext(userID, 82456, 0, tc.session)
+					defer common.CleanupBodyStorage(c)
+					if tc.session == "" {
+						for _, name := range []string{"Session-Id", "Thread-Id", "X-Client-Request-Id", "X-Codex-Window-Id"} {
+							c.Request.Header.Del(name)
+						}
+					}
+					c.Request.Header.Set("X-Codex-Turn-Metadata", `{"turn_id":"`+turn+`","thread_source":"user","request_kind":"`+tc.kind+`"`+tc.extra+`}`)
+					Distribute()(c)
+					if !tc.allow {
+						require.True(t, c.IsAborted())
+						assert.Zero(t, common.GetContextKeyInt(c, constant.ContextKeyChannelId))
+						return
+					}
+					require.Equal(t, http.StatusOK, w.Code)
+					require.False(t, c.IsAborted())
+					assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyCodexRootChannelPinned))
+					assert.Equal(t, channel.Id, common.GetContextKeyInt(c, constant.ContextKeyChannelId))
+					assert.Equal(t, key, common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+					after := relaychannel.ResolveCodexRootSessionForDistribution(c)
+					assert.Equal(t, "turn", after.RequestKind)
+					assert.False(t, after.Related)
+				})
+			}
+			after, _, found, err := service.ResolveCodexTurnRootBinding(t.Context(), userID, turn)
+			require.NoError(t, err)
+			require.True(t, found)
+			assert.Equal(t, before, after)
+		})
+	}
 }
 
 func TestCodexExecTurnPhaseWithoutThreadSource(t *testing.T) {
