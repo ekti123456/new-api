@@ -473,7 +473,7 @@ func TokenAuth() func(c *gin.Context) {
 		if !ok {
 			return
 		}
-		if userCache.Role < common.RoleAdminUser && enforceCodexPolicyDeviceBlock(c) {
+		if checkCodexPolicyDevice(c, userCache.Role < common.RoleAdminUser) {
 			return
 		}
 		if err := userCache.LoadCYBReview(c); err != nil {
@@ -540,23 +540,34 @@ func writeUserErrorRateLockResponse(c *gin.Context, status perfmetrics.UserError
 }
 
 func enforceCodexPolicyDeviceBlock(c *gin.Context) bool {
+	return checkCodexPolicyDevice(c, true)
+}
+
+func checkCodexPolicyDevice(c *gin.Context, enforce bool) bool {
 	path := strings.TrimSuffix(c.Request.URL.Path, "/")
-	responsesBody := c.Request.Method == http.MethodPost && (strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/responses/compact"))
-	if !responsesBody && len(c.Request.Header.Values("X-Codex-Installation-Id")) == 0 && len(c.Request.Header.Values("X-Codex-Turn-Metadata")) == 0 {
+	search := c.Request.Method == http.MethodPost && path == "/v1/alpha/search"
+	readBody := search || c.Request.Method == http.MethodPost &&
+		(strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/responses/compact"))
+	if !readBody && len(c.Request.Header.Values("X-Codex-Installation-Id")) == 0 && len(c.Request.Header.Values("X-Codex-Turn-Metadata")) == 0 {
 		return false
 	}
-	config, err := common.ReadCodexPolicyDeviceEnforcement()
-	if err != nil {
-		common.SysLog("invalid Codex device enforcement settings")
-		abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
-		return true
+	if enforce {
+		config, err := common.ReadCodexPolicyDeviceEnforcement()
+		if err != nil {
+			common.SysLog("invalid Codex device enforcement settings")
+			abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+			return true
+		}
+		enforce = config.Enabled
 	}
-	if !config.Enabled {
+	// Standalone search has no typed client metadata at signing time.
+	// Capture its original evidence even when local blocking is disabled.
+	if !enforce && !search {
 		return false
 	}
 
 	var body []byte
-	if responsesBody {
+	if readBody {
 		storage, readErr := common.GetBodyStorage(c)
 		if readErr == nil {
 			body, readErr = storage.Bytes()
@@ -575,8 +586,21 @@ func enforceCodexPolicyDeviceBlock(c *gin.Context) bool {
 		// The distributor and request plugins must still see the original body.
 		c.Request.Body = io.NopCloser(storage)
 	}
-	id := common.CodexPolicyInstallationID(c.Request.Header, body)
+	var id string
+	if search {
+		var valid bool
+		id, valid = common.SearchInstallationID(c.Request.Header, body)
+		if !valid {
+			abortWithOpenAiMessage(c, http.StatusBadRequest, "Invalid search device metadata", types.ErrorCodeInvalidRequest)
+			return true
+		}
+	} else {
+		id = common.CodexPolicyInstallationID(c.Request.Header, body)
+	}
 	c.Set(common.CodexPolicyDeviceContextKey, id)
+	if !enforce {
+		return false
+	}
 	blocked, err := model.IsCodexPolicyDeviceBlocked(id, time.Now())
 	if err != nil {
 		common.SysLog(fmt.Sprintf("Codex device restriction lookup failed: %v", err))

@@ -25,6 +25,17 @@ func NormalizeCodexInstallationID(value string) string {
 // Bind penalties only to an unambiguous native installation UUID. In
 // particular, session IDs and arbitrary IDs inside input are not devices.
 func CodexPolicyInstallationID(headers http.Header, body []byte) string {
+	id, _ := codexPolicyInstallationID(headers, body, false)
+	return id
+}
+
+// Search has no typed fallback at signing time. A missing ID is ordinary,
+// but conflicting or incomplete original evidence must never be signed.
+func SearchInstallationID(headers http.Header, body []byte) (string, bool) {
+	return codexPolicyInstallationID(headers, body, true)
+}
+
+func codexPolicyInstallationID(headers http.Header, body []byte, strict bool) (string, bool) {
 	var installationID string
 	valid := true
 	collect := func(value string) {
@@ -41,6 +52,9 @@ func CodexPolicyInstallationID(headers http.Header, body []byte) string {
 	var visit func(gjson.Result, int)
 	visit = func(meta gjson.Result, depth int) {
 		if depth > 3 || !meta.IsObject() {
+			if strict {
+				valid = false
+			}
 			return
 		}
 		meta.ForEach(func(key, value gjson.Result) bool {
@@ -48,7 +62,14 @@ func CodexPolicyInstallationID(headers http.Header, body []byte) string {
 			case "installation_id", "x-codex-installation-id", "x_codex_installation_id":
 				collect(value.Str)
 			case "client_metadata", "x-codex-turn-metadata", "x_codex_turn_metadata":
+				if value.Type == gjson.Null {
+					return valid
+				}
 				if value.Type == gjson.String {
+					if strict && !gjson.Valid(value.Str) {
+						valid = false
+						return false
+					}
 					value = gjson.Parse(value.Str)
 				}
 				visit(value, depth+1)
@@ -57,13 +78,19 @@ func CodexPolicyInstallationID(headers http.Header, body []byte) string {
 		})
 	}
 	for _, value := range headers.Values("X-Codex-Turn-Metadata") {
+		if strict && !gjson.Valid(value) {
+			return "", false
+		}
 		visit(gjson.Parse(value), 0)
+	}
+	if strict && !gjson.ValidBytes(body) {
+		return "", false
 	}
 	if len(body) != 0 {
 		visit(gjson.ParseBytes(body), 0)
 	}
 	if !valid {
-		return ""
+		return "", false
 	}
-	return installationID
+	return installationID, true
 }
