@@ -164,14 +164,19 @@ func (connection *NewAPIPolicyConnection) ReviewFrameWithInfo(c *gin.Context, bo
 		link.Link = "signed_round"
 		fields["request_id"], fields["attempt"] = link.Request, link.Attempt
 		if connection.windowRounds {
-			if info == nil || info.ChannelMeta == nil || info.WindowBilling == nil ||
+			if info == nil || info.ChannelMeta == nil ||
 				connection.windowScope == "" || connection.windowScope != c.GetString("window_billing_scope") ||
 				connection.request.UserID != info.UserId || connection.request.ChannelID != info.ChannelId {
 				return nil, ErrWSWindowReconnect
 			}
-			ticket := info.WindowBilling.Ticket
-			if len(ticket) == 0 || len(ticket) > 4096 || strings.ContainsAny(ticket, "\r\n") {
-				return nil, fmt.Errorf("invalid websocket window authorization")
+			ticket := ""
+			if info.WindowBilling != nil {
+				ticket = info.WindowBilling.Ticket
+				if len(ticket) == 0 || len(ticket) > 4096 || strings.ContainsAny(ticket, "\r\n") {
+					return nil, fmt.Errorf("invalid websocket window authorization")
+				}
+			} else if !c.GetBool("responses_websocket_prewarm") || gjson.GetBytes(body, "generate").Type != gjson.False {
+				return nil, ErrWSWindowReconnect
 			}
 			fields["window_grant"] = ticket
 			canonical = fmt.Sprintf("review-frame-v3\n%s\n%d\n%t\n%s\n%d\n%x\n%x", link.Handshake, connection.nextTurn, enabled, link.Request, link.Attempt, sha256.Sum256([]byte(ticket)), digest)
@@ -493,6 +498,11 @@ func applyNewAPIPolicyHeadersWithConfig(c *gin.Context, req *http.Request, info 
 	if info.WindowBilling != nil {
 		meta.WindowGrant = info.WindowBilling.Ticket
 		meta.WindowRounds = meta.SignedRounds
+	} else if meta.SignedRounds && c.GetBool("responses_websocket_prewarm") && c.GetBool("codex_window_rounds") {
+		// Negotiate per-frame authorization now. The next generating frame
+		// on this socket will carry its own real ticket.
+		meta.RequestKind = "prewarm"
+		meta.WindowRounds = true
 	}
 	rootResolution := CodexRootSessionResolution{
 		RootID:       rootSession.rootID,

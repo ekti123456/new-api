@@ -120,6 +120,13 @@ func newWindowReloadFixture(t *testing.T) *windowReloadFixture {
 			w.WriteHeader(400)
 			return
 		}
+		if input.Operation == "reuse" {
+			assert.Empty(t, input.ReservationID)
+			assert.False(t, input.AllowExpansion)
+			payload, _ := common.Marshal(WindowControlResult{Version: 1, Reason: "root_window_missing", Limit: 1})
+			_, _ = w.Write(payload)
+			return
+		}
 		if input.Operation == "release" {
 			f.releases <- input
 			_, _ = io.WriteString(w, `{"version":1}`)
@@ -152,6 +159,52 @@ func (a windowReloadAdaptor) SetupRequestHeader(_ *gin.Context, h *http.Header, 
 	h.Set("Authorization", "Bearer "+info.ApiKey)
 	h.Set("Content-Type", "application/json")
 	return nil
+}
+
+func TestPrewarmUsesNoReservationAndFirstTurnCanQuoteOnSameSocket(t *testing.T) {
+	f := newWindowReloadFixture(t)
+	c, info := f.request()
+	c.Set("responses_websocket", true)
+	c.Set("responses_websocket_prewarm", true)
+	finish, err := PrepareWindowBilling(c, info)
+	require.NoError(t, err)
+	require.Nil(t, finish)
+	require.Nil(t, info.WindowBilling)
+	require.True(t, c.GetBool("codex_window_rounds"))
+
+	info.InitChannelMeta(c)
+	c.Set(newAPIPolicyRequestContextGinKey, newAPIPolicyRequestContext{Secret: f.binding.Secret, RequestID: "upgrade", UserID: 42, ChannelID: 7})
+	c.Set("codex_review_frames", true)
+	c.Set("codex_signed_rounds", true)
+	c.Set(common.RequestIdKey, "prewarm")
+	conn := CaptureNewAPIPolicyConnection(c)
+	var frame struct {
+		Review struct {
+			Grant *string `json:"window_grant"`
+		} `json:"__newapi_review"`
+	}
+	wire, err := conn.ReviewFrameWithInfo(c, []byte(`{"type":"response.create","input":[],"generate":false}`), info)
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(wire, &frame))
+	require.NotNil(t, frame.Review.Grant)
+	require.Empty(t, *frame.Review.Grant)
+	body := []byte(`{"type":"response.create","input":"hello"}`)
+	_, err = conn.ReviewFrameWithInfo(c, body, info)
+	require.ErrorIs(t, err, ErrWSWindowReconnect)
+
+	next, message := f.request()
+	next.Set(common.RequestIdKey, "main")
+	finish, err = PrepareWindowBilling(next, message)
+	require.NoError(t, err)
+	require.NotNil(t, finish)
+	defer finish(false)
+	require.NotNil(t, message.WindowBilling)
+	require.NotEmpty(t, message.WindowBilling.ReservationID)
+	message.InitChannelMeta(next)
+	wire, err = conn.ReviewFrameWithInfo(next, body, message)
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(wire, &frame))
+	require.Equal(t, message.WindowBilling.Ticket, *frame.Review.Grant)
 }
 
 func TestWindowHotReloadDuringHTTPResponsePreservesStream(t *testing.T) {

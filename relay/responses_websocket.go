@@ -363,6 +363,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return apiErr
 		}
 	}
+	// generate is an envelope field, deliberately absent from the HTTP DTO.
+	c.Set("responses_websocket_prewarm", string(create.Generate) == "false")
 	if apiErr = checkResponsesWSModelAccess(c, modelName); apiErr != nil {
 		return apiErr
 	}

@@ -333,9 +333,11 @@ func prepareWindowBillingWithConnection(requestContext *gin.Context, info *relay
 	}
 	allow := configured && policy.Enabled && preferences.WindowExpansionEnabled && preferences.WindowExpansionAcceptedRatio >= policy.Multiplier
 	input := WindowControlInput{Operation: "quote", AllowExpansion: allow, ExtraLimit: policy.ExtraLimit, Multiplier: policy.Multiplier, MultiplierStep: policy.MultiplierStep, ReservationID: common.GetUUID()}
-	if requestContext.Request.URL.Path == "/v1/alpha/search" {
-		// Search belongs to an existing turn. Never create a window or change
-		// its tariff just to authorize this auxiliary request.
+	// Non-generating frames and auxiliary operations can reuse a current
+	// tariff. Only a real foreground request may reserve a new window.
+	if requestContext.GetBool("responses_websocket_prewarm") || requestContext.Request.URL.Path == "/v1/alpha/search" ||
+		requestContext.Request.URL.Path == "/v1/responses/compact" || root.requestKind == "compaction" ||
+		root.turnTrigger == "heartbeat" || strings.HasPrefix(root.turnTrigger, "automation_") && strings.HasSuffix(root.turnTrigger, "_scheduled") {
 		input = WindowControlInput{Operation: "reuse", Multiplier: 1, ExtraLimit: policy.ExtraLimit}
 	}
 	result, err := requestUserWindowsWithConnection(requestContext, &shadow, input, connection)
@@ -343,6 +345,11 @@ func prepareWindowBillingWithConnection(requestContext *gin.Context, info *relay
 		return nil, err
 	}
 	if result.Ticket == "" {
+		// A connection opened without a window only needs v3 if its first
+		// generating turn will require a quote. Disabled/split paths stay v2.
+		if requestContext.GetBool("responses_websocket_prewarm") {
+			requestContext.Set("codex_window_rounds", result.Limit > 0)
+		}
 		if result.Reason == "ordinary_only" {
 			windowBillingCache.Lock()
 			windowBillingCache.putLocked(cacheKey, cachedWindowGrant{until: time.Now().Add(5 * time.Second)})
@@ -355,7 +362,7 @@ func prepareWindowBillingWithConnection(requestContext *gin.Context, info *relay
 		return nil, err
 	}
 	if input.Operation == "reuse" && !grant.Confirmed {
-		return nil, errors.New("auxiliary search requires a confirmed window authorization")
+		return nil, errors.New("auxiliary request requires a confirmed window authorization")
 	}
 	info.WindowBilling = grant
 	rememberWindowConnection(requestContext, connection, grant)

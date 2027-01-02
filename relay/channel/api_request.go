@@ -519,7 +519,7 @@ func dialChannelWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, han
 		grantID = info.WindowBilling.ID
 	}
 	c.Set("codex_handshake_grant_id", grantID)
-	windowRounds := version == "v3" && info.WindowBilling != nil
+	windowRounds := version == "v3" && (info.WindowBilling != nil || c.GetBool("codex_window_rounds"))
 	c.Set("codex_review_frames", version == "v1" || version == "v2" || windowRounds)
 	c.Set("codex_signed_rounds", version == "v2" || windowRounds)
 	c.Set("codex_window_rounds", windowRounds)
